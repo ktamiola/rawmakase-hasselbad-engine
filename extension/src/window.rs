@@ -120,6 +120,8 @@ pub fn run(opts: Options) -> eframe::Result<()> {
 
 struct FilmWindow {
     manifest: Result<Manifest, String>,
+    /// A fingerprint of the baked assets, keying the tile cache.
+    assets_fp: String,
     ctl: Arc<Control>,
     opts: Options,
     poll: Arc<Mutex<Poll>>,
@@ -142,11 +144,15 @@ impl FilmWindow {
         apply_theme(&ctx);
         let manifest =
             Manifest::load(&opts.assets.join("manifest.json")).map_err(|e| format!("{e:#}"));
+        let assets_fp = std::fs::read(opts.assets.join("manifest.json"))
+            .map(|b| hb_film::preset::uuid32(&String::from_utf8_lossy(&b)))
+            .unwrap_or_default();
         let ctl = Arc::new(Control::new(opts.data_dir.clone()));
         let poll = Arc::new(Mutex::new(Poll::default()));
         spawn_poll(ctl.clone(), poll.clone(), ctx.clone());
         Self {
             manifest,
+            assets_fp,
             ctl,
             opts,
             poll,
@@ -286,6 +292,10 @@ impl FilmWindow {
                             .map_err(|e| e.to_string())?;
                     }
                 }
+                // A previous install's look files go first, or changed
+                // cubes would import under renamed looks.
+                hb_film::preset::remove_installed_looks(&data, &group)
+                    .map_err(|e| e.to_string())?;
                 let looks = assets.join("looks").join(&group);
                 let status = std::process::Command::new(&app)
                     .arg("import-profiles")
@@ -342,6 +352,7 @@ impl FilmWindow {
             looks,
             photo,
             560,
+            self.assets_fp.clone(),
         );
     }
 
@@ -1008,8 +1019,11 @@ impl FilmWindow {
         ui.add_space(12.0);
 
         // --- The tone response. ---
-        spec_label_line(ui, "TONE RESPONSE — SCENE STOPS TO PRINT");
-        tone_curve(ui, &film.tone);
+        spec_label_line(
+            ui,
+            "TONE RESPONSE — SCENE STOPS TO PRINT (GREY: WITHOUT FILM)",
+        );
+        tone_curve(ui, &film.tone, &manifest.base_tone);
         ui.add_space(10.0);
 
         // --- Source and credit. ---
@@ -1160,8 +1174,10 @@ fn segment(ui: &mut egui::Ui, title: &str, on: bool) -> bool {
     response.clicked()
 }
 
-/// The look's tone response: encoded output over scene stops.
-fn tone_curve(ui: &mut egui::Ui, tone_points: &[[f64; 2]]) {
+/// The look's tone response over scene stops, with the base rendering's
+/// own response as the grey reference line: what the film changes is the
+/// gap between the two.
+fn tone_curve(ui: &mut egui::Ui, tone_points: &[[f64; 2]], base_points: &[[f64; 2]]) {
     let (rect, _) = ui.allocate_exact_size(Vec2::new(ui.available_width(), 110.0), Sense::hover());
     let painter = ui.painter();
     painter.rect_filled(rect, 4.0, tone::gray(20));
@@ -1209,14 +1225,22 @@ fn tone_curve(ui: &mut egui::Ui, tone_points: &[[f64; 2]]) {
             Stroke::new(1.0, tone::gray(26)),
         );
     }
-    if tone_points.len() >= 2 {
-        let points: Vec<Pos2> = tone_points
+    let polyline = |points: &[[f64; 2]]| -> Vec<Pos2> {
+        points
             .iter()
             .filter(|p| p[0] >= lo && p[0] <= hi)
             .map(|p| Pos2::new(to_x(p[0]), to_y(p[1])))
-            .collect();
+            .collect()
+    };
+    if base_points.len() >= 2 {
         painter.add(egui::Shape::line(
-            points,
+            polyline(base_points),
+            Stroke::new(1.0, tone::gray(67)),
+        ));
+    }
+    if tone_points.len() >= 2 {
+        painter.add(egui::Shape::line(
+            polyline(tone_points),
             Stroke::new(1.5, Color32::from_rgb(135, 160, 176)),
         ));
     }

@@ -60,7 +60,11 @@ modelled here from the manufacturers' datasheets: digitised characteristic
 curves printed onto a soft-clipped paper curve, with a channel mix from
 the published spectral sensitivities. Every cube first inverts the base
 profile's DNG default tone curve (via the exact inverse of the PV2012
-operator), so film contrast is not stacked on the app's own.
+operator), simulates the film on the recovered scene, and renders the
+print back through that same curve — so film contrast is not stacked on
+the app's own, and loading a film never shifts the photo's exposure: mid
+grey stays where the base rendering puts it (gated within ±0.15 stop; a
+neutral film is exactly the identity look).
 
 [spektrafilm]: https://github.com/andreavolpato/spektrafilm
 

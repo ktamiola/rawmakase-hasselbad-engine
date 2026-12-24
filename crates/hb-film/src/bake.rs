@@ -1,7 +1,17 @@
 //! Baking the looks: the color films through spektrafilm (a separate
 //! Python process in `tools/film-bake`, GPL, never linked), the black and
-//! white films through [`crate::bw`], every cube starting with the
-//! display-to-scene correction.
+//! white films through [`crate::bw`].
+//!
+//! Every cube is the same sandwich: the input is corrected back to the
+//! scene ([`crate::tone::display_to_scene`], undoing the base profile's
+//! ACR3 rendering so film contrast is not stacked on the app's), the film
+//! and print are simulated on the scene, and the print's reflectance is
+//! rendered **back through the same base curve**
+//! ([`crate::tone::scene_to_display`]). The last step is what keeps
+//! brightness right: a print of mid grey lands exactly where the base
+//! rendering puts mid grey, a neutral film is exactly the identity look,
+//! and what a film changes is its relative tone and color — not the
+//! photo's exposure.
 
 use crate::bw::BwModel;
 use crate::cube::Cube;
@@ -162,7 +172,8 @@ impl Bake {
         let out = self.simulate(spektra, &nodes)?;
         let mut cube = Cube::new(n, &film.look_name());
         for (i, px) in out.iter().enumerate() {
-            cube.data[i] = px.map(|v| hb_color::space::srgb_encode(v.clamp(0.0, 1.0)) as f32);
+            // The print, rendered as the app renders any photo.
+            cube.data[i] = tone::scene_to_display(*px).map(|v| v as f32);
         }
         cube.comments = color_credit();
         cube.comments.push(format!("Film data: {}", spektra.film));
@@ -179,9 +190,9 @@ pub fn bw_cube(film: &Film, filter: BwFilter, weights: [f64; 3], n: usize) -> Re
         &format!("{}{}", film.look_name(), filter.suffix()),
         |node| {
             let scene = tone::display_to_scene(node);
-            let out = model.tone(model.luminance(scene));
-            let e = hb_color::space::srgb_encode(out.clamp(0.0, 1.0));
-            [e, e, e]
+            let print = model.tone(model.luminance(scene));
+            // The print, rendered as the app renders any photo.
+            tone::scene_to_display([print, print, print])
         },
     );
     cube.comments = bw_credit(film);
@@ -220,6 +231,19 @@ pub fn tone_response(cube: &Cube) -> Vec<[f64; 2]> {
                 + 0.7152 * hb_color::space::srgb_decode(out[1])
                 + 0.0722 * hb_color::space::srgb_decode(out[2]);
             [stops, hb_color::space::srgb_encode(lum)]
+        })
+        .collect()
+}
+
+/// The base rendering's own response on the same axis (the identity
+/// look): the reference line under every film's curve, and what a film's
+/// brightness is measured against.
+pub fn base_response() -> Vec<[f64; 2]> {
+    (-24..=10)
+        .map(|i| {
+            let stops = i as f64 / 4.0;
+            let scene = 0.18 * 2f64.powf(stops);
+            [stops, tone::scene_to_display([scene; 3])[1]]
         })
         .collect()
 }
@@ -287,6 +311,24 @@ mod tests {
         }
         let kink = banding_kink(&cube);
         assert!(kink < 2.0, "kink {kink}");
+    }
+
+    /// The brightness property the presets must keep: a film's rendering
+    /// of scene mid grey lands where the base rendering puts mid grey, so
+    /// loading a film never shifts the photo's exposure.
+    #[test]
+    fn mid_grey_stays_where_the_base_puts_it() {
+        let films = films::all().unwrap();
+        let trix = films.iter().find(|f| f.id == "tri-x-400").unwrap();
+        let cube = bw_cube(trix, BwFilter::None, [0.3, 0.5, 0.2], 33).unwrap();
+        let display_mid = crate::tone::scene_to_display([0.18; 3]);
+        let out = cube.sample(display_mid);
+        assert!(
+            (out[1] - display_mid[1]).abs() < 0.02,
+            "film mid grey {} vs base {}",
+            out[1],
+            display_mid[1]
+        );
     }
 
     #[test]

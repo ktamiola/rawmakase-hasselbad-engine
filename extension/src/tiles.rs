@@ -28,8 +28,9 @@ pub struct Tiles {
     pub generation: u64,
 }
 
-/// A stable key for a photo's cache folder: path, size and mtime.
-fn cache_key(photo: &Path) -> String {
+/// A stable key for a photo's cache folder: path, size and mtime, plus a
+/// fingerprint of the baked assets so a rebake invalidates old tiles.
+fn cache_key(photo: &Path, fingerprint: &str) -> String {
     let meta = std::fs::metadata(photo).ok();
     let len = meta.as_ref().map(|m| m.len()).unwrap_or(0);
     let mtime = meta
@@ -37,7 +38,8 @@ fn cache_key(photo: &Path) -> String {
         .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
         .map(|d| d.as_secs())
         .unwrap_or(0);
-    hb_film::preset::uuid32(&format!("{}|{len}|{mtime}", photo.display()))[..16].to_string()
+    hb_film::preset::uuid32(&format!("{}|{len}|{mtime}|{fingerprint}", photo.display()))[..16]
+        .to_string()
 }
 
 /// Starts rendering every look's tile for `photo`; progress lands in
@@ -52,6 +54,7 @@ pub fn spawn(
     looks: Vec<String>,
     photo: PathBuf,
     edge: u32,
+    fingerprint: String,
 ) {
     let generation = {
         let mut t = shared.lock().unwrap();
@@ -67,7 +70,7 @@ pub fn spawn(
     std::thread::spawn(move || {
         let cache = data_dir
             .join("extension-data/dev.tamiola.hasselblad-engine/film-tiles")
-            .join(cache_key(&photo));
+            .join(cache_key(&photo, &fingerprint));
         let _ = std::fs::create_dir_all(&cache);
         prune_siblings(&cache);
 

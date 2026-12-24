@@ -84,6 +84,10 @@ impl ManifestFilm {
 pub struct Manifest {
     pub group: String,
     pub unload_preset: String,
+    /// The base rendering's tone response on the films' axis: the
+    /// reference line the window draws under every film's curve.
+    #[serde(default)]
+    pub base_tone: Vec<[f64; 2]>,
     pub films: Vec<ManifestFilm>,
 }
 

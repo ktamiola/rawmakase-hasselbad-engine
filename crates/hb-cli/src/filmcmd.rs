@@ -99,13 +99,16 @@ fn bake_cmd(a: &Args) -> Result<()> {
                         preset::film_preset(look, &g6),
                     )?;
                     // The reference the check compares the app against:
-                    // the model's own render of the probe patches.
+                    // the model's print of each probe patch, rendered
+                    // through the base curve as the cube renders it,
+                    // stored as display-linear values.
                     let model = hb_film::bw::BwModel::new(f.bw.as_ref().unwrap(), weights[i]);
                     let reference: Vec<[f64; 3]> = patches
                         .iter()
                         .map(|p| {
-                            let v = model.tone(model.luminance(*p));
-                            [v, v, v]
+                            let print = model.tone(model.luminance(*p));
+                            hb_film::tone::scene_to_display([print, print, print])
+                                .map(space::srgb_decode)
                         })
                         .collect();
                     write_reference(&reference_dir, look, &reference, weights[i])?;
@@ -123,7 +126,11 @@ fn bake_cmd(a: &Args) -> Result<()> {
                     presets_dir.join(format!("{look}.xmp")),
                     preset::film_preset(&look, &g6),
                 )?;
-                let reference = ctx.simulate(f.spektra.as_ref().unwrap(), &patches)?;
+                let prints = ctx.simulate(f.spektra.as_ref().unwrap(), &patches)?;
+                let reference: Vec<[f64; 3]> = prints
+                    .iter()
+                    .map(|p| hb_film::tone::scene_to_display(*p).map(space::srgb_decode))
+                    .collect();
                 write_reference(&reference_dir, &look, &reference, [0.0; 3])?;
                 look_entries.push(("None".into(), look));
             }
@@ -198,6 +205,7 @@ fn bake_cmd(a: &Args) -> Result<()> {
     hb_film::manifest::Manifest {
         group: preset::GROUP.into(),
         unload_preset: preset::NO_FILM.into(),
+        base_tone: bake::base_response(),
         films: manifest_films,
     }
     .save(&out.join("manifest.json"))?;
@@ -294,7 +302,18 @@ fn check_cmd(a: &Args) -> Result<()> {
     report += &format!(
         "Display model (app flat render vs scene_to_display): mean ΔE00 {m:.2}, p95 {p95:.2}, max {max:.2}\n\n"
     );
-    report += "| look | mean ΔE00 | p95 | max | kink (8-bit) | note |\n|---|---|---|---|---|---|\n";
+    report += "| look | mean ΔE00 | p95 | max | Δmid grey (stops) | kink (8-bit) | note |\n|---|---|---|---|---|---|---|\n";
+
+    // The grey-ramp patches bracketing scene mid grey, for the brightness
+    // gate: a film must not shift the photo's exposure.
+    let mid_delta = |rendered: &[[f64; 3]]| -> f64 {
+        let lum = |p: &[f64; 3]| 0.2126 * p[0] + 0.7152 * p[1] + 0.0722 * p[2];
+        let mut delta = 0.0;
+        for i in [15usize, 16] {
+            delta += (lum(&rendered[i]) / lum(&base[i]).max(1e-9)).log2();
+        }
+        delta / 2.0
+    };
 
     // 2. Each look through the app against its reference.
     let mut failures = Vec::new();
@@ -317,13 +336,15 @@ fn check_cmd(a: &Args) -> Result<()> {
             std::fs::write(&xmp, preset::measure_xmp(&look))?;
             let rendered = render(Some(&xmp), &format!("render-{look}"))?;
             let (m, p95, max) = de_stats(&rendered, &reference);
-            let (target_mean, target_p95) = (1.5, 4.0);
-            let pass = m <= target_mean && p95 <= target_p95 && kink <= 2.0;
+            let dmid = mid_delta(&rendered);
+            let (target_mean, target_p95, target_mid) = (1.5, 4.0, 0.15);
+            let pass =
+                m <= target_mean && p95 <= target_p95 && kink <= 2.0 && dmid.abs() <= target_mid;
             if !pass {
                 failures.push(look.clone());
             }
             report += &format!(
-                "| {look} | {m:.2} | {p95:.2} | {max:.2} | {kink:.2} | {} |\n",
+                "| {look} | {m:.2} | {p95:.2} | {max:.2} | {dmid:+.3} | {kink:.2} | {} |\n",
                 if pass { "pass" } else { "FAIL" }
             );
         }
@@ -332,7 +353,7 @@ fn check_cmd(a: &Args) -> Result<()> {
         let g6 = grain::calibrate(f, Format::Square6x6);
         let achieved = grain::achieved_rms(&g6, Format::Square6x6);
         report += &format!(
-            "| {} grain | target rms {rms:.1}{} | achieved {achieved:.1} | {} | | {} |\n",
+            "| {} grain | target rms {rms:.1}{} | achieved {achieved:.1} | {} | | | {} |\n",
             f.name,
             if approx { " (approx)" } else { "" },
             if g6.amount >= 100.0 { "clamped" } else { "" },
@@ -380,7 +401,9 @@ fn install_cmd(a: &Args) -> Result<()> {
         }
     }
 
-    // Looks through the app's own validated importer.
+    // Looks through the app's own validated importer; a previous
+    // install's files go first, or changed cubes would import renamed.
+    let replaced = preset::remove_installed_looks(&data, preset::GROUP)?;
     let looks = assets.join("looks").join(preset::GROUP);
     let status = std::process::Command::new(&app)
         .arg("import-profiles")
@@ -391,8 +414,13 @@ fn install_cmd(a: &Args) -> Result<()> {
         bail!("rawmakase import-profiles failed");
     }
     println!(
-        "{copied} presets into {}; looks imported. Restart RAWmakase to see them.",
-        presets_dst.display()
+        "{copied} presets into {}; looks imported{}. Restart RAWmakase to see them.",
+        presets_dst.display(),
+        if replaced > 0 {
+            format!(" ({replaced} replaced)")
+        } else {
+            String::new()
+        }
     );
     Ok(())
 }

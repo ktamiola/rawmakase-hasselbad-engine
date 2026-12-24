@@ -130,6 +130,33 @@ pub fn unload_preset() -> String {
     )
 }
 
+/// Removes the look XMPs a previous install left in the profile library,
+/// so changed cubes import under their own names again (the app's importer
+/// never overwrites a different file of the same name). Only files whose
+/// content carries this group are touched; photos that used them keep
+/// rendering, since every edit embeds its look.
+pub fn remove_installed_looks(data_dir: &std::path::Path, group: &str) -> std::io::Result<usize> {
+    let dir = data_dir.join("camera-profiles");
+    let marker = format!(">{}<", esc(group));
+    let mut removed = 0;
+    let Ok(entries) = std::fs::read_dir(&dir) else {
+        return Ok(0);
+    };
+    for entry in entries.flatten() {
+        let path = entry.path();
+        if path.extension().and_then(|e| e.to_str()) != Some("xmp") {
+            continue;
+        }
+        if let Ok(text) = std::fs::read_to_string(&path) {
+            if text.contains(&marker) && text.contains("crs:RGBTable") {
+                std::fs::remove_file(&path)?;
+                removed += 1;
+            }
+        }
+    }
+    Ok(removed)
+}
+
 /// The measurement XMP for the checks: every tone control explicitly flat
 /// (the harness's neutral preset) plus the look, so a render isolates the
 /// look over the base profile.

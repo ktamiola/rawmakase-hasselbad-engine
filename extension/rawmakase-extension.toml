@@ -6,7 +6,7 @@
 [extension]
 id = "dev.tamiola.hasselblad-engine"
 name = "Hasselblad Engine"
-version = "0.2.0"
+version = "0.2.1"
 rawmakase = ">=0.14, <0.15"
 api = 3
 authors = ["Kamil Tamiola"]
