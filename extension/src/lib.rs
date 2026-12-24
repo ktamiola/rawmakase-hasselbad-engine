@@ -1,0 +1,385 @@
+//! The Hasselblad engine as a RAWmakase extension (stage 1 of the plan:
+//! the app unchanged).
+//!
+//! - The **Convert with Hasselblad Engine** command takes the selection,
+//!   queues every 3FR/FFF (and Bayer DNG) on a worker thread and returns
+//!   at once — conversion outlives the request's 30-second deadline.
+//! - The worker converts each file through `hb-engine` and writes
+//!   `<name>-HB.dng` into a subfolder beside the original.
+//! - The **Converted DNGs** photo source, when turned on for a catalog,
+//!   gets each batch reported so the DNGs appear in the Library by
+//!   themselves; with the source off the files still land on disk and a
+//!   notification says where.
+#![forbid(unsafe_code)]
+
+use rawmakase_extension::protocol::method::{Level, SourceReport, SourceStarted};
+use rawmakase_extension::{Context, Extension, Host, RemoteError, Source};
+use serde_json::{Value, json};
+use std::collections::BTreeMap;
+use std::path::PathBuf;
+use std::sync::mpsc;
+use std::sync::{Arc, Mutex};
+
+/// What the command and the worker share: the job queue and the source's
+/// live scope.
+struct Shared {
+    jobs: mpsc::Sender<Job>,
+    scope: Mutex<Option<u64>>,
+}
+
+struct Job {
+    host: Host,
+    paths: Vec<PathBuf>,
+    options: hb_engine::convert::Options,
+    subfolder: String,
+}
+
+/// The extension: one command, one source, one worker.
+pub fn extension() -> Extension {
+    let (tx, rx) = mpsc::channel::<Job>();
+    let shared = Arc::new(Shared {
+        jobs: tx,
+        scope: Mutex::new(None),
+    });
+    let worker_shared = shared.clone();
+    std::thread::spawn(move || {
+        while let Ok(job) = rx.recv() {
+            run_job(&worker_shared, job);
+        }
+    });
+
+    let command_shared = shared.clone();
+    Extension::new()
+        .command("convert", move |cx: &Context, run| {
+            convert_command(&command_shared, cx, run)
+        })
+        .source("converted", Converted { shared })
+}
+
+/// Extensions the engine converts.
+fn is_input(path: &std::path::Path) -> bool {
+    matches!(
+        path.extension()
+            .and_then(|e| e.to_str())
+            .map(|e| e.to_ascii_lowercase())
+            .as_deref(),
+        Some("3fr" | "fff" | "dng")
+    )
+}
+
+fn convert_command(
+    shared: &Arc<Shared>,
+    cx: &Context,
+    run: rawmakase_extension::protocol::method::CommandRun,
+) -> Result<Value, RemoteError> {
+    let settings = cx.settings();
+    let mut options = hb_engine::convert::Options::default();
+    if settings.get("look").and_then(Value::as_str) == Some("Natural") {
+        options.look = hb_engine::convert::Look::Natural;
+    }
+    options.gpu = settings
+        .get("gpu")
+        .and_then(Value::as_bool)
+        .unwrap_or(true);
+    let subfolder = settings
+        .get("subfolder")
+        .and_then(Value::as_str)
+        .unwrap_or("HB")
+        .trim()
+        .to_string();
+    let subfolder = if subfolder.is_empty() { "HB".into() } else { subfolder };
+
+    let photos = run.target.map(|t| t.photos).unwrap_or_default();
+    let paths: Vec<PathBuf> = photos
+        .into_iter()
+        .map(|p| p.path)
+        .filter(|p| is_input(p))
+        .collect();
+    let skipped = if paths.is_empty() {
+        return Err(RemoteError::new(
+            rawmakase_extension::ErrorCode::InvalidRequest,
+            "the selection has no 3FR, FFF or Bayer DNG files",
+        ));
+    } else {
+        0
+    };
+    let queued = paths.len();
+    shared
+        .jobs
+        .send(Job {
+            host: cx.host().clone(),
+            paths,
+            options,
+            subfolder,
+        })
+        .map_err(|_| {
+            RemoteError::new(
+                rawmakase_extension::ErrorCode::Busy,
+                "the conversion worker is gone",
+            )
+        })?;
+    let _ = cx.host().status(Some(&format!(
+        "Hasselblad Engine: {queued} queued"
+    )));
+    Ok(json!({"queued": queued, "skipped": skipped}))
+}
+
+fn run_job(shared: &Arc<Shared>, job: Job) {
+    let total = job.paths.len();
+    // Written files per parent folder, for one report per folder.
+    let mut written: BTreeMap<PathBuf, Vec<PathBuf>> = BTreeMap::new();
+    let mut failed = 0usize;
+    let mut skipped = 0usize;
+    for (i, path) in job.paths.iter().enumerate() {
+        let _ = job.host.status(Some(&format!(
+            "Hasselblad Engine: {} of {total}: {}",
+            i + 1,
+            path.file_name().map(|n| n.to_string_lossy()).unwrap_or_default()
+        )));
+        match convert_one(path, &job.options, &job.subfolder) {
+            Ok(Some(out)) => {
+                let folder = out.parent().unwrap_or(std::path::Path::new("/")).to_path_buf();
+                written.entry(folder).or_default().push(out);
+            }
+            Ok(None) => skipped += 1,
+            Err(e) => {
+                failed += 1;
+                let _ = job.host.notify(
+                    Level::Warning,
+                    &format!("{}: {e:#}", path.display()),
+                );
+            }
+        }
+    }
+    let _ = job.host.status(None);
+    let converted: usize = written.values().map(Vec::len).sum();
+    // Report into the live scope so the catalog picks the DNGs up.
+    let scope = *shared.scope.lock().unwrap();
+    let mut reported = false;
+    if let Some(scope) = scope {
+        reported = true;
+        for (folder, files) in &written {
+            let report = SourceReport {
+                source: "converted".into(),
+                scope,
+                folder: folder.clone(),
+                files: files.clone(),
+                show: true,
+                negative: None,
+            };
+            // `busy` is retried by the SDK; a stopped scope is final.
+            if job.host.report(report).is_err() {
+                reported = false;
+            }
+        }
+    }
+    if (converted, skipped, failed) == (0, 0, 0) {
+        return;
+    }
+    let mut summary = format!("Hasselblad Engine: {converted} converted");
+    if skipped > 0 {
+        summary += &format!(", {skipped} already done");
+    }
+    if failed > 0 {
+        summary += &format!(", {failed} failed");
+    }
+    if !reported && converted > 0 {
+        summary +=
+            " — turn the Converted DNGs source on for this catalog (or add the output folder) to see them";
+    }
+    let _ = job.host.notify(
+        if failed > 0 { Level::Warning } else { Level::Info },
+        &summary,
+    );
+}
+
+/// Converts one file; `Ok(None)` when the output already exists.
+fn convert_one(
+    path: &std::path::Path,
+    options: &hb_engine::convert::Options,
+    subfolder: &str,
+) -> anyhow::Result<Option<PathBuf>> {
+    let parent = path.parent().unwrap_or(std::path::Path::new("."));
+    let stem = path
+        .file_stem()
+        .map(|s| s.to_string_lossy().to_string())
+        .unwrap_or_else(|| "photo".into());
+    let out_dir = parent.join(subfolder);
+    let out = out_dir.join(format!("{stem}-HB.dng"));
+    if out.exists() {
+        return Ok(None);
+    }
+    let bytes = std::fs::read(path)?;
+    let (dng, _) = hb_engine::convert::convert_to_dng(&bytes, options)?;
+    std::fs::create_dir_all(&out_dir)?;
+    // Atomic placement: no half-written DNG is ever reported.
+    let part = out_dir.join(format!(".{stem}-HB.dng.part"));
+    std::fs::write(&part, &dng)?;
+    std::fs::rename(&part, &out)?;
+    Ok(Some(out))
+}
+
+/// The photo source: it only tracks the live scope; reporting happens from
+/// the worker when a batch finishes.
+struct Converted {
+    shared: Arc<Shared>,
+}
+
+impl Source for Converted {
+    fn start(&mut self, _host: Host, started: SourceStarted) -> Result<(), RemoteError> {
+        *self.shared.scope.lock().unwrap() = Some(started.scope);
+        Ok(())
+    }
+    fn stop(&mut self, scope: u64) {
+        let mut current = self.shared.scope.lock().unwrap();
+        if *current == Some(scope) {
+            *current = None;
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use rawmakase_extension::mock::MockHost;
+    use rawmakase_extension::protocol::method::{AppEvent, Photo, Snapshot};
+    use std::path::Path;
+
+    /// A tiny Bayer DNG the engine can convert, in a temp folder.
+    fn probe_raw(dir: &Path) -> PathBuf {
+        let (w, h) = (64usize, 48usize);
+        let mosaic: Vec<f32> = (0..w * h)
+            .map(|i| 0.1 + 0.5 * ((i % 97) as f32 / 97.0))
+            .collect();
+        let shot = hb_engine::dng::ShotInfo {
+            make: "Hasselblad".into(),
+            model: "X1D".into(),
+            orientation: 1,
+            neutral: [0.6354, 1.0, 0.3868],
+            iso: 100.0,
+            shutter: 0.01,
+            aperture: 4.0,
+            focal: 45.0,
+            date_time: String::new(),
+        };
+        let bytes = hb_engine::dng::write_bayer(
+            &mosaic,
+            w,
+            h,
+            [0, 1, 1, 2],
+            &shot,
+            &hb_color::profile::X1D_XYZ_TO_CAM_D65,
+            hb_engine::dng::flat_thumb(),
+        );
+        let path = dir.join("shot.dng");
+        std::fs::write(&path, bytes).unwrap();
+        path
+    }
+
+    /// The command queues, the worker converts, and the batch is reported
+    /// into the live scope with the written DNG.
+    #[test]
+    fn converts_the_selection_and_reports_into_the_scope() {
+        let dir = std::env::temp_dir().join(format!("hb-ext-test-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let raw = probe_raw(&dir);
+
+        let mock = MockHost::start_with(extension(), |method, _params| {
+            Ok(match method {
+                "source.report" => json!({"added": 1, "photos": [], "refused": []}),
+                _ => Value::Null,
+            })
+        });
+        mock.hello().expect("hello");
+        mock.event(AppEvent::SourceStarted(SourceStarted {
+            source: "converted".into(),
+            scope: 7,
+            catalog: "Photos".into(),
+        }));
+        let reply = mock
+            .run_command(
+                "convert",
+                Some(Snapshot {
+                    token: "t".into(),
+                    photos: vec![Photo {
+                        id: 1,
+                        path: raw.clone(),
+                        settings: Default::default(),
+                        error: None,
+                    }],
+                }),
+                Value::Null,
+            )
+            .expect("command");
+        assert_eq!(reply["queued"], 1);
+
+        // The worker reports once the DNG is written.
+        let recorded = mock.wait_for(|r| {
+            r.iter().any(|rec| matches!(rec,
+                rawmakase_extension::mock::Recorded::Request { method, .. } if method == "source.report"))
+        });
+        let out = dir.join("HB").join("shot-HB.dng");
+        assert!(out.exists(), "DNG not written");
+        let report = recorded
+            .iter()
+            .find_map(|rec| match rec {
+                rawmakase_extension::mock::Recorded::Request { method, params, .. }
+                    if method == "source.report" =>
+                {
+                    Some(params.clone())
+                }
+                _ => None,
+            })
+            .unwrap();
+        assert_eq!(report["scope"], 7);
+        assert_eq!(report["files"][0], out.to_string_lossy().as_ref());
+        // The DNG is substantial; that it opens in the decoder the app
+        // uses is covered by hb-engine's round-trip tests.
+        let bytes = std::fs::read(&out).unwrap();
+        assert!(bytes.len() > 1000);
+
+        // A second run skips the existing output.
+        let reply = mock
+            .run_command(
+                "convert",
+                Some(Snapshot {
+                    token: "t".into(),
+                    photos: vec![Photo {
+                        id: 1,
+                        path: raw,
+                        settings: Default::default(),
+                        error: None,
+                    }],
+                }),
+                Value::Null,
+            )
+            .expect("command");
+        assert_eq!(reply["queued"], 1);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// A selection without inputs is refused.
+    #[test]
+    fn refuses_a_selection_without_raw_files() {
+        let mock = MockHost::start(extension());
+        mock.hello().expect("hello");
+        let err = mock
+            .run_command(
+                "convert",
+                Some(Snapshot {
+                    token: "t".into(),
+                    photos: vec![Photo {
+                        id: 1,
+                        path: "/tmp/x.jpg".into(),
+                        settings: Default::default(),
+                        error: None,
+                    }],
+                }),
+                Value::Null,
+            )
+            .unwrap_err();
+        assert_eq!(err.code, rawmakase_extension::ErrorCode::InvalidRequest);
+        assert!(err.message.contains("3FR"), "{}", err.message);
+    }
+}

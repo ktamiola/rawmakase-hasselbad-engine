@@ -1,6 +1,6 @@
 [workspace]
 resolver = "2"
-members = ["crates/hb-color", "crates/hb-engine", "crates/hb-cli"]
+members = ["crates/hb-color", "crates/hb-engine", "crates/hb-cli", "extension"]
 
 [workspace.package]
 version = "0.1.0"

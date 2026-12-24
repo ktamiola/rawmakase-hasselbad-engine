@@ -1,0 +1,23 @@
+[package]
+name = "hb-rawmakase-ext"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+description = "RAWmakase extension: convert Hasselblad 3FR/FFF with the HB engine into linear DNGs the app edits like any raw"
+
+[lib]
+path = "src/lib.rs"
+
+[[bin]]
+name = "hb-engine-ext"
+path = "src/main.rs"
+
+[dependencies]
+hb-engine.workspace = true
+rawmakase-extension = { git = "https://github.com/pch/rawmakase", tag = "v0.14.0" }
+serde_json.workspace = true
+anyhow.workspace = true
+
+[dev-dependencies]
+hb-color.workspace = true

@@ -1,0 +1,54 @@
+# The Hasselblad engine for RAWmakase: converts 3FR and FFF files through
+# the HB pipeline (LMMSE demosaic chosen by a known-truth evaluation,
+# Nyquist false-color suppression, ratio-pyramid highlight reconstruction,
+# the camera's own per-body color calibration) into linear DNGs the app
+# edits like any raw. Stage 1 of the engine plan: no change to the app.
+[extension]
+id = "dev.tamiola.hasselblad-engine"
+name = "Hasselblad Engine"
+version = "0.1.0"
+rawmakase = ">=0.14, <0.15"
+api = 3
+authors = ["Kamil Tamiola"]
+license = "MIT"
+description = "Converts Hasselblad 3FR/FFF (X1D, X1D II, CFV II 50C) with a GPU engine into linear DNGs beside the originals: better demosaic, highlight color and per-body calibration."
+
+[access]
+# The engine reads the selected RAWs and writes DNGs into a folder beside
+# them.
+files = "any"
+
+[program]
+path = "hb-engine-ext"
+# A photo source needs the program running with the app.
+start = "with-app"
+
+[[setting]]
+id = "look"
+name = "Profile"
+help = "The profile embedded in converted DNGs: Reference is the per-body accuracy matrix, Natural adds a subtle look."
+control = { choice = ["Reference", "Natural"] }
+default = "Reference"
+
+[[setting]]
+id = "gpu"
+name = "Use GPU"
+help = "Demosaic and false-color suppression on the GPU (bit-matched to the CPU path)."
+control = "toggle"
+default = true
+
+[[setting]]
+id = "subfolder"
+name = "Output folder"
+help = "Converted DNGs go into this folder beside the originals."
+control = "text"
+default = "HB"
+
+[[command]]
+id = "convert"
+title = "Convert with Hasselblad Engine"
+applies-to = "selection"
+
+[[source]]
+id = "converted"
+name = "Converted DNGs"
