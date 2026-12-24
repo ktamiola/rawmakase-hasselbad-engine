@@ -18,10 +18,7 @@ pub fn save_crop_png(
     let mut buf = image::RgbImage::new(w as u32, h as u32);
     for y in 0..h {
         for x in 0..w {
-            let px = img.at(
-                (x0 + x).min(img.width - 1),
-                (y0 + y).min(img.height - 1),
-            );
+            let px = img.at((x0 + x).min(img.width - 1), (y0 + y).min(img.height - 1));
             let srgb = hb_color::metrics::to_srgb8(px, m, exposure);
             buf.put_pixel(x as u32, y as u32, image::Rgb(srgb));
         }
@@ -39,8 +36,7 @@ pub fn load_linear(path: &Path) -> Result<RgbImage> {
     let mut out = RgbImage::new(w, h);
     for (i, px) in rgb16.pixels().enumerate() {
         for c in 0..3 {
-            out.data[i][c] =
-                hb_color::space::srgb_decode(px.0[c] as f64 / 65535.0) as f32;
+            out.data[i][c] = hb_color::space::srgb_decode(px.0[c] as f64 / 65535.0) as f32;
         }
     }
     Ok(out)

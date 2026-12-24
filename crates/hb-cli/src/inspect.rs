@@ -153,11 +153,7 @@ pub fn inspect(path: PathBuf) -> Result<()> {
     // passes closer to the shot's as-shot neutral wins.
     if let Some(n) = meta.as_shot_neutral {
         let residual = |m: &hb_color::mat3::Mat3, name: &str| {
-            let p = hb_color::profile::CameraProfile::single(
-                name,
-                space::ILLUMINANT_D65,
-                *m,
-            );
+            let p = hb_color::profile::CameraProfile::single(name, space::ILLUMINANT_D65, *m);
             let cct = p.neutral_to_cct(&n);
             let pred = p.neutral_at(cct);
             // Angle between the two neutrals, in degrees.

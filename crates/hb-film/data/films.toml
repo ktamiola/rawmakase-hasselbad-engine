@@ -1,0 +1,374 @@
+# The films. Sources are the manufacturers' technical sheets; digitised
+# curves are coarse readings of the published plots (documented approximate).
+# Grain scales: `rms` = diffuse RMS granularity ×1000 (48 µm aperture,
+# density 1.0); `pgi-6x6-8x10` = Kodak Print Grain Index, 6x6 negative at
+# 8x10; `rms-fuji-color` = Fujifilm's RMS for color negatives, which the
+# sheet itself says cannot be compared with other films (shown, never used
+# for calibration). The scales cannot be compared with each other.
+#
+# `grain_um` is this project's estimate of the visible grain clump scale on
+# the negative, used only to choose the grain Size control; it is not a
+# published figure and the window never shows it as one.
+#
+# A B&W film's `sensitivity` is `[nm, value]` from the published
+# spectrogram (`measured_under` names the light it was measured against,
+# `scale` whether values are log10 or linear relative); its `curve` is
+# `[relative log exposure, density]` with base and fog included, read from
+# the normal development time of the named process.
+
+# ---------------------------------------------------------------- color --
+
+[[film]]
+id = "portra-160"
+name = "Portra 160"
+maker = "Kodak"
+kind = "color-negative"
+iso = 160
+process = "C-41"
+introduced = 2011
+availability = "In production. Since 2026 also sold as Ektacolor Pro 160."
+grain = { scale = "pgi-6x6-8x10", value = 28 }
+resolving_power = ""
+character = "The finest-grained Portra: studio and daylight portraits, quiet color, smooth skin."
+source = "Kodak Alaris E-4051, January 2025"
+source_url = "https://kodakprofessional.com/sites/default/files/2025-07/e4051.pdf"
+spektra = { film = "kodak_portra_160", print = "kodak_portra_endura" }
+grain_um = 10.0
+
+[[film]]
+id = "portra-400"
+name = "Portra 400"
+maker = "Kodak"
+kind = "color-negative"
+iso = 400
+process = "C-41"
+introduced = 2010
+availability = "In production. Since 2026 also sold as Ektacolor Pro 400."
+grain = { scale = "pgi-6x6-8x10", value = 37 }
+resolving_power = ""
+character = "The default medium-format color negative: wide latitude, soft saturation and the skin tones the Portra family is named for."
+source = "Kodak Alaris E-4050, January 2025"
+source_url = "https://kodakprofessional.com/sites/default/files/2025-07/e4050.pdf"
+spektra = { film = "kodak_portra_400", print = "kodak_portra_endura" }
+grain_um = 13.0
+
+[[film]]
+id = "portra-800"
+name = "Portra 800"
+maker = "Kodak"
+kind = "color-negative"
+iso = 800
+process = "C-41"
+introduced = 1998
+availability = "In production. Since 2026 also sold as Ektacolor Pro 800."
+grain = { scale = "pgi-6x6-8x10", value = 48 }
+resolving_power = ""
+character = "The low-light Portra: best-in-class underexposure latitude, visibly more grain, warm color that holds up indoors."
+source = "Kodak Alaris E-4040, January 2025"
+source_url = "https://kodakprofessional.com/sites/default/files/2025-07/e4040.pdf"
+spektra = { film = "kodak_portra_800", print = "kodak_portra_endura" }
+grain_um = 16.0
+
+[[film]]
+id = "ektar-100"
+name = "Ektar 100"
+maker = "Kodak"
+kind = "color-negative"
+iso = 100
+process = "C-41"
+introduced = 2008
+availability = "In production."
+grain = { scale = "pgi-6x6-8x10", value = 24, label = "PGI under 25 (6x6 at 8x10)" }
+resolving_power = ""
+character = "The finest-grained color negative made: vivid, saturated landscape color with narrow latitude; not the one for skin."
+source = "Kodak Alaris E-4046, January 2025"
+source_url = "https://kodakprofessional.com/sites/default/files/2025-07/e4046.pdf"
+spektra = { film = "kodak_ektar_100", print = "kodak_endura_premier" }
+grain_um = 8.0
+
+[[film]]
+id = "gold-200"
+name = "Gold 200"
+maker = "Kodak"
+kind = "color-negative"
+iso = 200
+process = "C-41"
+introduced = 1986
+availability = "In production; sold in 120 since 2022."
+grain = { scale = "pgi-6x6-8x10", value = 44 }
+resolving_power = ""
+character = "The budget way into 120 color: warm, saturated, sunny-day color with honest consumer-film grain."
+source = "Kodak Alaris E-7022, March 2022"
+source_url = "https://kodakprofessional.com/sites/default/files/wysiwyg/E7022-1.pdf"
+spektra = { film = "kodak_gold_200", print = "kodak_endura_premier" }
+grain_um = 14.0
+
+[[film]]
+id = "pro-400h"
+name = "Pro 400H"
+maker = "Fujifilm"
+kind = "color-negative"
+iso = 400
+process = "C-41"
+introduced = 2004
+availability = "Discontinued in 2021."
+grain = { scale = "rms-fuji-color", value = 4, label = "RMS 4 (Fujifilm's color-negative scale; not comparable; calibrated as ~RMS 10)", calibration_rms = 10 }
+resolving_power = "50 / 125 lines/mm (1.6:1 / 1000:1)"
+character = "The wedding photographers' Fuji: a fourth cyan-sensitive layer, pastel skin, famously airy highlights when overexposed."
+source = "Fujifilm AF3-176E"
+source_url = "https://asset.fujifilm.com/www/mm/files/2025-09/42f4d6590f7ec2227cb252c4b30f4649/films_pro-400h_datasheet_01.pdf"
+spektra = { film = "fujifilm_pro_400h", print = "fujifilm_crystal_archive_typeii" }
+grain_um = 13.0
+
+# ---------------------------------------------------------------- slide --
+
+[[film]]
+id = "ektachrome-e100"
+name = "Ektachrome E100"
+maker = "Kodak"
+kind = "slide"
+iso = 100
+process = "E-6"
+introduced = 2018
+availability = "In production; distributed directly by Eastman Kodak since February 2026."
+grain = { scale = "rms", value = 8 }
+resolving_power = ""
+character = "The returned Ektachrome: neutral balance, low D-min whites, moderately enhanced saturation on a low-contrast scale."
+source = "Kodak Alaris E-4000, August 2018"
+source_url = "https://www.kodakprofessional.com/sites/default/files/wysiwyg/pro/resources/e4000_ektachrome_100.pdf"
+spektra = { film = "kodak_ektachrome_100" }
+grain_um = 9.0
+
+[[film]]
+id = "provia-100f"
+name = "Provia 100F"
+maker = "Fujifilm"
+kind = "slide"
+iso = 100
+process = "E-6"
+introduced = 2000
+availability = "Listed by Fujifilm in 35mm, 120 and sheet; stock scarce through 2026."
+grain = { scale = "rms", value = 8 }
+resolving_power = "60 / 140 lines/mm (1.6:1 / 1000:1)"
+character = "The faithful slide film: medium saturation and contrast, the one slide that treats skin kindly."
+source = "Fujifilm AF3-036E"
+source_url = "https://asset.fujifilm.com/www/ca/files/2025-06/8bbbafc1867715f408748487a2c93251/films_provia-100f_datasheet_01.pdf"
+spektra = { film = "fujifilm_provia_100f" }
+grain_um = 9.0
+
+[[film]]
+id = "velvia-100"
+name = "Velvia 100"
+maker = "Fujifilm"
+kind = "slide"
+iso = 100
+process = "E-6"
+introduced = 2005
+availability = "Listed by Fujifilm in 35mm, 120 and sheet; stock scarce through 2026. Velvia 50 is not simulated here."
+grain = { scale = "rms", value = 8 }
+resolving_power = "80 / 160 lines/mm (1.6:1 / 1000:1)"
+character = "The landscape legend's ISO 100 sibling: the highest color saturation on film, deep skies, unforgiving latitude."
+source = "Fujifilm AF3-202E"
+source_url = "https://asset.fujifilm.com/www/uz/files/2019-09/0eb6f2c8057e9e186e6975edf8d493ae/films_velvia-100_datasheet_01.pdf"
+spektra = { film = "fujifilm_velvia_100" }
+grain_um = 9.0
+
+[[film]]
+id = "kodachrome-64"
+name = "Kodachrome 64"
+maker = "Kodak"
+kind = "slide"
+iso = 64
+process = "K-14"
+introduced = 1974
+availability = "Discontinued in 2009; the K-14 process no longer exists."
+grain = { scale = "rms", value = 10 }
+resolving_power = ""
+character = "The archive look of the twentieth century: dye-free emulsion until development, restrained reds, deep blacks."
+source = "Kodak E-88, June 2009"
+source_url = "https://125px.com/docs/film/kodak/e88-2009_06.pdf"
+spektra = { film = "kodak_kodachrome_64" }
+grain_um = 10.0
+
+# ---------------------------------------------------------- black & white --
+
+[[film]]
+id = "tri-x-400"
+name = "Tri-X 400"
+maker = "Kodak"
+kind = "bw"
+iso = 400
+process = "B&W negative"
+introduced = 1954
+availability = "In production; under Eastman Kodak's direct distribution since January 2026."
+grain = { scale = "rms", value = 17 }
+resolving_power = ""
+character = "The classic push-friendly reportage film: punchy contrast, pronounced grain, a slightly extended blue response."
+source = "Kodak Alaris F-4017, October 2021"
+source_url = "https://www.kodakprofessional.com/sites/default/files/wysiwyg/film/f4017_trix_320400.pdf"
+grain_um = 16.0
+
+# Sensitivity: F-4017's equal-energy log-sensitivity plot at D = 1.0 over
+# gross fog, read coarsely, converted to linear relative. Curve: the
+# 120-size D-76 large-tank plot at 8 minutes (the normal time), the sheet's
+# log exposure axis shifted +4 to relative.
+[film.bw]
+measured_under = "equal-energy"
+scale = "linear"
+sensitivity = [
+    [380, 1.0], [400, 0.95], [440, 0.85], [480, 0.80], [520, 0.75],
+    [560, 0.78], [600, 0.75], [630, 0.60], [650, 0.20], [660, 0.05],
+]
+curve = [
+    [0.6, 0.20], [1.0, 0.20], [1.4, 0.26], [2.0, 0.50], [2.5, 0.74],
+    [3.0, 1.00], [3.5, 1.35], [4.0, 1.70],
+]
+
+[[film]]
+id = "hp5-plus"
+name = "HP5 Plus"
+maker = "Ilford"
+kind = "bw"
+iso = 400
+process = "B&W negative"
+introduced = 1989
+availability = "In production (Harman Technology)."
+grain = { scale = "", value = 0, label = "not published (estimated ~RMS 16 for calibration)", calibration_rms = 16 }
+resolving_power = ""
+character = "The forgiving one: softer contrast than Tri-X, pushes cleanly to 1600, traditional grain that stays tight on 120."
+source = "Ilford HP5 Plus technical information, November 2018"
+source_url = "https://www.ilfordphoto.com/amfile/file/download/file/1903/product/695/"
+grain_um = 15.0
+
+# Sensitivity: Ilford's wedge spectrogram to tungsten (2850 K), so the
+# measuring light is divided out at the weights stage. Curve: Ilfotec HC
+# 1+31 at 6.5 minutes, the sheet's representative roll-film curve.
+[film.bw]
+measured_under = "tungsten-2850"
+scale = "linear"
+sensitivity = [
+    [375, 0.05], [400, 0.70], [450, 0.80], [500, 0.75], [550, 0.90],
+    [570, 1.00], [600, 0.90], [630, 0.90], [642, 0.40], [648, 0.05],
+]
+curve = [
+    [0.4, 0.10], [0.7, 0.15], [1.0, 0.30], [1.5, 0.60], [2.0, 0.90],
+    [2.5, 1.15], [3.0, 1.40], [3.5, 1.70], [4.0, 2.00],
+]
+
+[[film]]
+id = "fp4-plus"
+name = "FP4 Plus"
+maker = "Ilford"
+kind = "bw"
+iso = 125
+process = "B&W negative"
+introduced = 1990
+availability = "In production (Harman Technology)."
+grain = { scale = "", value = 0, label = "not published (estimated ~RMS 11 for calibration)", calibration_rms = 11 }
+resolving_power = ""
+character = "The fine-grain workhorse for light: crisp midtone contrast, six stops of overexposure latitude, big-enlargement detail."
+source = "Ilford FP4 Plus technical information, November 2018"
+source_url = "https://www.ilfordphoto.com/amfile/file/download/file/1919/product/690/product_datasheet_fp4plus.pdf"
+grain_um = 10.0
+
+[film.bw]
+measured_under = "tungsten-2850"
+scale = "linear"
+sensitivity = [
+    [380, 0.05], [400, 0.50], [450, 0.70], [500, 0.70], [550, 0.80],
+    [600, 1.00], [630, 0.70], [650, 0.15], [660, 0.03],
+]
+curve = [
+    [0.4, 0.10], [1.0, 0.20], [1.5, 0.37], [2.0, 0.60], [2.5, 1.02],
+    [3.0, 1.50], [3.5, 1.75], [4.0, 1.90],
+]
+
+[[film]]
+id = "t-max-100"
+name = "T-Max 100"
+maker = "Kodak"
+kind = "bw"
+iso = 100
+process = "B&W negative"
+introduced = 1986
+availability = "In production; sold as Kodak Ektapan 100 since 2026."
+grain = { scale = "rms", value = 8 }
+resolving_power = "63 / 200 lines/mm (1.6:1 / 1000:1)"
+character = "The T-grain precision film: the finest grain of any 100-speed black and white, long straight line, clinical rendering."
+source = "Kodak Alaris F-4016, June 2018"
+source_url = "https://www.kodakprofessional.com/sites/default/files/wysiwyg/pro/resources/f4016_TMax_100.pdf"
+grain_um = 7.0
+
+# Curve: D-76 small tank at 7.5 minutes (the middle published time), axis
+# shifted +4. The long low toe is the film's.
+[film.bw]
+measured_under = "equal-energy"
+scale = "linear"
+sensitivity = [
+    [380, 0.90], [400, 1.00], [450, 0.95], [500, 0.90], [550, 0.90],
+    [600, 0.85], [625, 0.50], [650, 0.05],
+]
+curve = [
+    [1.0, 0.20], [2.0, 0.30], [2.5, 0.60], [3.0, 1.00], [3.5, 1.30],
+    [4.0, 1.60], [5.0, 2.20],
+]
+
+[[film]]
+id = "delta-100"
+name = "Delta 100"
+maker = "Ilford"
+kind = "bw"
+iso = 100
+process = "B&W negative"
+introduced = 1992
+availability = "In production (Harman Technology)."
+grain = { scale = "", value = 0, label = "not published (estimated ~RMS 9 for calibration)", calibration_rms = 9 }
+resolving_power = ""
+character = "Ilford's core-shell crystal film: fine grain with a gentler tonality than T-Max, a favorite for still life and landscape."
+source = "Ilford Delta 100 Professional technical information, April 2023"
+source_url = "https://www.ilfordphoto.com/amfile/file/download/file/3/product/680/"
+grain_um = 8.0
+
+[film.bw]
+measured_under = "tungsten-2850"
+scale = "linear"
+sensitivity = [
+    [385, 0.05], [400, 0.70], [450, 0.90], [500, 0.90], [550, 1.00],
+    [570, 1.05], [600, 1.00], [625, 1.00], [645, 0.30], [652, 0.05],
+]
+curve = [
+    [0.6, 0.08], [1.0, 0.10], [1.5, 0.26], [2.0, 0.50], [2.5, 0.74],
+    [3.0, 1.00], [3.5, 1.38], [4.0, 1.80],
+]
+
+[[film]]
+id = "acros-ii"
+name = "Acros II"
+maker = "Fujifilm"
+kind = "bw"
+iso = 100
+process = "B&W negative"
+introduced = 2019
+availability = "In production."
+grain = { scale = "rms", value = 7 }
+resolving_power = "60 / 200 lines/mm (1.6:1 / 1000:1)"
+character = "The orthopanchromatic one: skies a shade lighter, reds a touch darker, the smoothest grain of any 100-speed film, famous reciprocity."
+source = "Fujifilm AF3-0259E (120), 2020"
+source_url = "https://asset.fujifilm.com/www/mm/files/2025-09/4e465c916807b8629c591a55b024afc6/films_neopan100acros2_120_01.pdf"
+grain_um = 7.0
+
+# Sensitivity: the sheet's spectrogram to daylight (5400 K), log values, so
+# the weights stage both converts from log and divides the light out.
+# Curve: digitised approximately from the Microfine plot's straight-line
+# shape; the 120 sheet publishes the plot without a numeric table.
+[film.bw]
+measured_under = "daylight-5400"
+scale = "log"
+sensitivity = [
+    [400, 0.70], [440, 0.80], [500, 0.60], [540, 0.80], [580, 1.00],
+    [620, 0.90], [630, 0.80], [640, 0.90], [650, 0.80], [658, 0.10],
+]
+curve = [
+    [0.8, 0.09], [1.2, 0.13], [1.6, 0.26], [2.2, 0.56], [2.8, 0.95],
+    [3.4, 1.35], [4.0, 1.75],
+]

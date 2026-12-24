@@ -6,12 +6,12 @@
 [extension]
 id = "dev.tamiola.hasselblad-engine"
 name = "Hasselblad Engine"
-version = "0.1.0"
+version = "0.2.0"
 rawmakase = ">=0.14, <0.15"
 api = 3
 authors = ["Kamil Tamiola"]
 license = "MIT"
-description = "Converts Hasselblad 3FR/FFF (X1D, X1D II, CFV II 50C) with a GPU engine into linear DNGs beside the originals: better demosaic, highlight color and per-body calibration."
+description = "Converts Hasselblad 3FR/FFF (X1D, X1D II, CFV II 50C) with a GPU engine into linear DNGs beside the originals, and carries a Film Magazine: 16 simulated film stocks as looks and presets, browsed and loaded from a small window."
 
 [access]
 # The engine reads the selected RAWs and writes DNGs into a folder beside
@@ -48,6 +48,13 @@ default = "HB"
 id = "convert"
 title = "Convert with Hasselblad Engine"
 applies-to = "selection"
+
+# Opens the Film Magazine window (its own process beside the app). Loading
+# a film applies ordinary looks and presets through the app's control
+# socket, so "Allow local scripts and applications" must be on.
+[[command]]
+id = "film"
+title = "Film Magazine"
 
 [[source]]
 id = "converted"

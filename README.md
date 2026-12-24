@@ -19,6 +19,14 @@ the engine beats the app's demosaic on both public samples (ΔE00 p95 4.91
 vs 7.58 at ISO 100; 4.60 vs 4.97 at ISO 1600; +5.2 dB / +0.5 dB PSNR), and
 converts the 51 MP frame in 0.77 s on an M2 Max.
 
+The extension also carries **HB Film**: 16 simulated analogue film stocks
+(Portra 160/400/800, Ektar 100, Gold 200, Pro 400H, Ektachrome E100,
+Provia 100F, Velvia 100, Kodachrome 64, Tri-X 400, HP5 Plus, FP4 Plus,
+T-Max 100, Delta 100, Acros II — the black and white ones each with
+yellow, orange and red contrast filters) as ordinary RAWmakase looks and
+presets, and a **Film Magazine** window that browses them on your own
+photo and loads one in a click. See [HB Film](#hb-film) below.
+
 ## What the pipeline does
 
 1. Decode via `rawmakase-raw` pinned to the app release it targets (the
@@ -40,16 +48,64 @@ converts the 51 MP frame in 0.77 s on an M2 Max.
    The source's metadata comes along: the EXIF (lens, dates, exposure,
    serial numbers), GPS, XMP, IPTC and Hasselblad's maker note.
 
+## HB Film
+
+Each film ships as a `.cube` look (an RGB table the app applies after the
+tone controls) plus XMP presets that choose the look and set the film's
+grain, calibrated to a 6x6 negative (a 35mm variant and Off are presets
+too). Color films are baked through [spektrafilm]'s spectral simulation
+(run separately at bake time; its profiles and the LUTs derived from them
+are CC BY-SA 4.0, credited in every cube). Black and white films are
+modelled here from the manufacturers' datasheets: digitised characteristic
+curves printed onto a soft-clipped paper curve, with a channel mix from
+the published spectral sensitivities. Every cube first inverts the base
+profile's DNG default tone curve (via the exact inverse of the PV2012
+operator), so film contrast is not stacked on the app's own.
+
+[spektrafilm]: https://github.com/andreavolpato/spektrafilm
+
+The **Film Magazine** window (the extension's *Film Magazine* command, or
+`hb-engine-ext --film-window`) lists the films with tiles of the open
+photo, shows each film's datasheet facts and tone response, and loads one
+onto the open photo as one undo step. It talks to the app over the local
+control socket, so **Preferences > General > Scripting > Allow local
+scripts and applications** must be on, and the app must restart once after
+the films are installed (the window walks you through both). Loading a
+film is an ordinary preset: everything stays editable, the Profile
+`Amount` slider scales the look, and the **No Film** preset takes it off
+again (measured pixel-identical to the base rendering).
+
+```sh
+./tools/film-bake/setup.sh                   # once: pinned spektrafilm env
+./target/release/hb film bake --out assets/film
+./target/release/hb film check --out eval/out/film   # against the installed app
+./target/release/hb film install             # presets + looks, then restart the app
+./extension/package.sh                       # the .rmext with the assets inside
+```
+
+These are simulations from published data, not measurements of scanned
+film; the window labels every estimated figure. The measured agreement
+between the baked looks, the simulation and the installed app is in
+[eval/report.md](eval/report.md#hb-film-the-film-looks-phase-7).
+
 ## Layout
 
 - `crates/hb-color` — CIE math, CIEDE2000, DNG-style profiles, fitting,
   looks, image metrics (MTF50, false color, zipper).
 - `crates/hb-engine` — the pipeline: decode adapter, calibration,
   demosaics, suppression, highlights, shading, DNG writer, GPU port.
-- `crates/hb-cli` — `hb`: `convert`, `inspect`, and the evaluation harness
+- `crates/hb-film` — the film stocks: datasheet data (`data/films.toml`),
+  the display-to-scene correction, the B&W model, cube/preset writers,
+  grain calibration, the probe chart.
+- `crates/hb-cli` — `hb`: `convert`, `inspect`, the evaluation harness
   (`truth`, `synth`, `appcheck`, `clipcheck`, `parity`, `bench`,
-  `flatfield`).
-- `extension/` — the RAWmakase extension (stage 1).
+  `flatfield`) and `film bake|check|install`.
+- `extension/` — the RAWmakase extension (stage 1), including the Film
+  Magazine window (`--film-window`).
+- `tools/film-bake/` — the pinned spektrafilm environment and the Python
+  shim the bake runs (GPL-3.0, a separate process, never linked).
+- `assets/film/` — the baked looks, presets, references and manifest
+  (regenerate with `hb film bake`).
 - `upstream/` *(untracked)* — the RAWmakase fork checkout carrying the
   stage-2 branch.
 - `eval/` — report, probe outputs; RAW samples download into `eval/data/`.
@@ -57,7 +113,7 @@ converts the 51 MP frame in 0.77 s on an M2 Max.
 ## Quick start
 
 ```sh
-cargo test                       # 34 tests, incl. DNG round trips through rawmakase-raw
+cargo test                       # 49 tests, incl. DNG round trips through rawmakase-raw
 cargo build --release
 ./target/release/hb inspect eval/data/x1d.3FR
 ./target/release/hb convert eval/data/x1d.3FR --out out.dng --gpu
@@ -79,5 +135,12 @@ Extension build and install: see the stage-1 section of
 
 MIT. Decoding links `rawmakase-raw` (MIT). The RCD demosaic is a
 clean-room implementation from the published method description; no GPL
-source was consulted. Hasselblad and HNCS are trademarks of their owners;
-this project is affiliated with neither Hasselblad nor RAWmakase.
+source was consulted. The ACR3 default tone table is Adobe's, used under
+[licenses/Adobe-DNG-SDK.txt](licenses/Adobe-DNG-SDK.txt). The baked color
+film cubes are derivatives of spektrafilm's CC BY-SA 4.0 profiles
+([assets/film/LICENSES.md](assets/film/LICENSES.md)); spektrafilm itself
+(GPL-3.0) only runs as a separate program at bake time. Hasselblad and
+HNCS are trademarks of their owners, and the film names (Portra, Tri-X,
+Velvia and the rest) of theirs; the looks are simulations named after what
+they simulate, and every surface that shows them says so. This project is
+affiliated with none of Hasselblad, RAWmakase, Kodak, Fujifilm or Ilford.

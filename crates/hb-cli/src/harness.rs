@@ -7,11 +7,11 @@
 
 use crate::imgio;
 use crate::Args;
-use anyhow::{Context, Result, bail};
+use anyhow::{bail, Context, Result};
 use hb_color::metrics::{self, Rgb};
 use hb_engine::demosaic::{self, Algo};
 use hb_engine::noise::NoiseModel;
-use hb_engine::{CfaPattern, Mosaic, RgbImage, falsecolor};
+use hb_engine::{falsecolor, CfaPattern, Mosaic, RgbImage};
 use std::path::{Path, PathBuf};
 
 pub const FLAT_XMP: &str = r#"<x:xmpmeta xmlns:x="adobe:ns:meta/">
@@ -307,7 +307,10 @@ pub fn truth(a: &Args) -> Result<()> {
         })).collect::<Vec<_>>(),
         "ranking": by_algo.iter().map(|(n, v)| serde_json::json!([n, v])).collect::<Vec<_>>(),
     });
-    std::fs::write(out_dir.join("truth.json"), serde_json::to_vec_pretty(&json)?)?;
+    std::fs::write(
+        out_dir.join("truth.json"),
+        serde_json::to_vec_pretty(&json)?,
+    )?;
     std::fs::write(out_dir.join("truth.md"), table)?;
     println!("report in {}", out_dir.display());
     Ok(())
@@ -351,7 +354,11 @@ pub fn synth(a: &Args) -> Result<()> {
                 // Vertical stripes whose period shrinks left to right,
                 // colored in bands: neutral, red-tinted, blue-tinted.
                 let period = 8.0 - 6.5 * (x as f64 / w as f64);
-                let s = if (x as f64 / period) as u64 % 2 == 0 { 0.2 } else { 0.8 };
+                let s = if (x as f64 / period) as u64 % 2 == 0 {
+                    0.2
+                } else {
+                    0.8
+                };
                 let band = (y * 3) / h;
                 match band {
                     0 => [s as f32; 3],
@@ -517,12 +524,18 @@ pub fn appcheck(a: &Args) -> Result<()> {
             },
             hb_engine::dng::flat_thumb(),
         );
-        std::fs::write(out_dir.join(format!("probe-ours-{}.dng", algo.name())), ours)?;
+        std::fs::write(
+            out_dir.join(format!("probe-ours-{}.dng", algo.name())),
+            ours,
+        )?;
     }
     std::fs::write(out_dir.join("flat.xmp"), FLAT_XMP)?;
 
     // Render through the app when it is there.
-    let app = a.value("app").map(str::to_string).unwrap_or_else(|| APP_DEFAULT.into());
+    let app = a
+        .value("app")
+        .map(str::to_string)
+        .unwrap_or_else(|| APP_DEFAULT.into());
     if !Path::new(&app).exists() {
         println!(
             "probes written to {}; RAWmakase not found at {app}, render them with:\n  rawmakase render probe-mosaic.dng mosaic.tiff --xmp flat.xmp",
@@ -563,7 +576,10 @@ pub fn appcheck(a: &Args) -> Result<()> {
         let b = Rgb::new(img.flat(), img.width, img.height);
         let de = metrics::de_stats(b, a_ref, &hb_color::space::XYZ_D65_FROM_SRGB, 8);
         let psnr = metrics::psnr(b, a_ref, 1.0);
-        report += &format!("| {name} | {:.3} | {:.3} | {:.2} |\n", de.mean, de.p95, psnr);
+        report += &format!(
+            "| {name} | {:.3} | {:.3} | {:.2} |\n",
+            de.mean, de.p95, psnr
+        );
         Ok(())
     };
     score("probe-mosaic")?;
@@ -582,7 +598,13 @@ pub fn compare_tiff(a: &Args) -> Result<()> {
     let ia = imgio::load_linear(Path::new(pa))?;
     let ib = imgio::load_linear(Path::new(pb))?;
     if (ia.width, ia.height) != (ib.width, ib.height) {
-        bail!("sizes differ: {}×{} vs {}×{}", ia.width, ia.height, ib.width, ib.height);
+        bail!(
+            "sizes differ: {}×{} vs {}×{}",
+            ia.width,
+            ia.height,
+            ib.width,
+            ib.height
+        );
     }
     let ra = Rgb::new(ia.flat(), ia.width, ia.height);
     let rb = Rgb::new(ib.flat(), ib.width, ib.height);
@@ -638,7 +660,10 @@ pub fn clipcheck(a: &Args) -> Result<()> {
     let mut raw = hb_engine::raw::load(&bytes)?;
     let share = hb_engine::highlights::clipped_share(&raw);
     if share > 1e-5 {
-        bail!("{:.4}% of {input} is clipped already; the truth must be whole", share * 100.0);
+        bail!(
+            "{:.4}% of {input} is clipped already; the truth must be whole",
+            share * 100.0
+        );
     }
     let original = raw.mosaic.clone();
     let cam_to_xyz = hb_engine::convert::scoring_matrix_balanced(&raw);
@@ -660,7 +685,13 @@ pub fn clipcheck(a: &Args) -> Result<()> {
     };
     raw.mosaic = original.clone();
     let truth = develop(&raw);
-    save_small(&truth, raw.visible, &to_srgb, 1.0, &out_dir.join("truth.png"))?;
+    save_small(
+        &truth,
+        raw.visible,
+        &to_srgb,
+        1.0,
+        &out_dir.join("truth.png"),
+    )?;
 
     let mut report = String::from(
         "| push EV | clipped (some / all channels) | method | ΔE00 mean | ΔE00 p95 | ΔE00 max | green error mean |\n|---|---|---|---|---|---|---|\n",

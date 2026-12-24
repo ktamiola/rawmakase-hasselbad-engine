@@ -1,10 +1,11 @@
 //! `hb`: the Hasselblad engine's command line.
 
+mod filmcmd;
 mod harness;
 mod imgio;
 mod inspect;
 
-use anyhow::{Context, Result, bail};
+use anyhow::{bail, Context, Result};
 use hb_engine::convert::{Look, Options};
 use hb_engine::demosaic::Algo;
 use std::path::PathBuf;
@@ -56,8 +57,24 @@ impl Args {
 }
 
 const VALUE_FLAGS: &[&str] = &[
-    "out", "algo", "algos", "look", "suppress", "noise", "app", "scale",
-    "crop", "neutral-pull", "exposure", "shading", "push",
+    "out",
+    "algo",
+    "algos",
+    "look",
+    "suppress",
+    "noise",
+    "app",
+    "scale",
+    "crop",
+    "neutral-pull",
+    "exposure",
+    "shading",
+    "push",
+    "films",
+    "venv",
+    "n",
+    "assets",
+    "data-dir",
 ];
 
 pub(crate) fn options_from(a: &Args) -> Result<Options> {
@@ -138,6 +155,7 @@ fn run(args: Vec<String>) -> Result<()> {
             );
             Ok(())
         }
+        "film" => filmcmd::film(&a),
         "truth" => harness::truth(&a),
         "synth" => harness::synth(&a),
         "appcheck" => harness::appcheck(&a),
@@ -195,6 +213,8 @@ fn print_help() {
   parity FILE                          GPU vs CPU difference
   flatfield FLAT_RAW --out map.json    fit a per-lens shading map from a flat shot
   flat-xmp --out flat.xmp              the neutral develop preset for app comparisons
+  film bake|check|install              the film looks: bake through spektrafilm and the
+                                       B&W model, check against the app, install
 
 convert also takes --shading map.json to divide a fitted map out."
     );

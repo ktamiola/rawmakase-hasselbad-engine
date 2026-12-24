@@ -182,6 +182,83 @@ CI's. The decode-side wiring (riding the existing `Demosaic` selector seam
 with AI-Denoise-style cache identity and fallback) is the RFC question —
 by design, per upstream's CONTRIBUTING for large changes.
 
+## HB Film: the film looks (Phase 7)
+
+Sixteen film stocks as looks and presets, with the Film Magazine window
+(extension 0.2.0, command *Film Magazine*). Regenerate with
+`hb film bake --out assets/film`, measure with
+`hb film check --out eval/out/film` (full table there in
+`film-check.md`); both need `tools/film-bake/setup.sh` once for the bake.
+
+- **The one correction that makes it work:** a look's RGB table receives
+  the photo *after* the base profile's tone curve (ACR3, applied with the
+  PV2012 hue-preserving operator), so a naive film cube doubles the
+  contrast. Every cube starts with the exact inverse (decode sRGB → linear
+  ProPhoto → `pv2012(·, acr3⁻¹)` → linear sRGB) and applies the film to
+  the recovered scene. Measured against the installed app on a 111-patch
+  probe in a camera-is-sRGB linear DNG: the forward model predicts the
+  app's flat render at **mean ΔE00 0.87, p95 1.52, max 2.80** — the floor
+  under every film score below.
+- **Color films** (Portra 160/400/800, Ektar 100, Gold 200, Pro 400H,
+  Ektachrome E100, Provia 100F, Velvia 100, Kodachrome 64) render through
+  spektrafilm pinned at `3bb2c2d` (v0.3.4), negatives printed on the
+  matching paper stock, slides scanned directly (`scan_film`), white
+  anchored 2.47 stops over mid grey as RAWmakase's own spektrafilm recipe
+  does. Against the simulation run directly on the probe scenes, the
+  app-rendered looks measure **mean ΔE00 0.91–1.00, p95 1.63–2.20**
+  (targets 1.5 / 4.0): the pipeline round trip adds nothing beyond the
+  display-model floor.
+- **Black and white films** (Tri-X 400, HP5 Plus, FP4 Plus, T-Max 100,
+  Delta 100, Acros II, each with Wratten 8/21/25 filter variants, 24 looks)
+  are modelled from the sheets: digitised characteristic curve, speed
+  point at 0.1 over fog, mid grey one log unit up, printed onto a
+  soft-clipped paper curve whose grade reaches overall gamma 1.05, channel
+  mix from the published spectrogram through the Mallett 2019 sRGB basis
+  under D65 (the measuring light divided out for Ilford's tungsten and
+  Fujifilm's daylight plots). Against the model: **mean ΔE00 0.94–1.16,
+  p95 2.34–3.39**, the extra over color being the paper toe magnifying the
+  display-model residual in deep shadows.
+- **Grain** is the app's own Effects > Grain, solved per film and format
+  through a port of its measured Camera Raw model: the published diffuse
+  RMS granularity becomes an L* target per 48 µm aperture (≈ 50·σ_D),
+  box-averaged at the aperture scaled to the negative (56 mm for 6x6).
+  Published figures land within 4% (gate 15%): Tri-X 17 → 16.9, T-Max 8 →
+  7.9, Acros 7 → 6.7, E100/Provia/Velvia 8 → 8.0. Kodak's color negatives
+  publish only a Print Grain Index; those map by rank (PGI 25 threshold →
+  RMS 6, +0.38/unit) and are labelled approximate, as are Ilford's
+  (nothing published; documented estimates in `films.toml`).
+- **Banding:** every cube's added second-difference kink on four smooth
+  ramps is ≤ 0.17 8-bit steps (visible bands need ~1.5; gate 2.0).
+- **Unload** (the identity *No Film* look) renders pixel-identical to the
+  base profile: ΔE00 mean 0.001, PSNR 99.9 dB.
+- **Live:** verified in the installed RAWmakase 0.14.0 — looks imported
+  (35, all *exact*), 68 presets listed after one restart, films loaded and
+  unloaded through the control socket from the window started by the
+  extension's own command out of the installed 0.2.0 package, on an
+  engine-converted DNG open in Develop. Both public samples render
+  correctly through film presets, the X1D file through the full
+  convert-then-film chain. Window states captured in
+  `eval/out/film/shots/`.
+
+| gate | status |
+|---|---|
+| Display model vs the app's flat render | **Pass** (mean 0.87 / p95 1.52) |
+| Color looks vs spektrafilm, through the app (mean ≤ 1.5, p95 ≤ 4) | **Pass** (all 10) |
+| B&W looks vs the datasheet model, through the app | **Pass** (all 24) |
+| Grain vs published RMS within 15% | **Pass** where published; ranked/estimated figures labelled |
+| No banding (kink ≤ 2 of 255) | **Pass** (max 0.17) |
+| Unload identity | **Pass** (ΔE00 0.001) |
+| Looks match real scanned film | **Not claimed**: needs charts shot on film |
+
+What passing means: the looks reproduce the simulation and the datasheet
+models through RAWmakase's real pipeline. It does **not** prove they match
+scanned film; that needs color charts shot on these stocks (the reopening
+condition upstream set in pch/rawmakase#404). Known limits: tiles show the
+photo at default development, not the current edit; a grain change after
+loading is its own undo step; looks sit over the photo's base profile, so
+importing Adobe profiles later changes the base under them (the color
+films were measured over the engine's Reference base).
+
 ## Phase 5: neural mode — evaluated, not shipped
 
 `pixl-demosaic-v1` (Apache-2.0) downloaded and digest-verified

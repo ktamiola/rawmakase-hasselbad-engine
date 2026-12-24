@@ -1,6 +1,6 @@
 [workspace]
 resolver = "2"
-members = ["crates/hb-color", "crates/hb-engine", "crates/hb-cli", "extension"]
+members = ["crates/hb-color", "crates/hb-engine", "crates/hb-film", "crates/hb-cli", "extension"]
 
 [workspace.package]
 version = "0.1.0"
@@ -11,6 +11,7 @@ license = "MIT"
 [workspace.dependencies]
 hb-color = { path = "crates/hb-color" }
 hb-engine = { path = "crates/hb-engine" }
+hb-film = { path = "crates/hb-film" }
 # RAWmakase's own pure-Rust RAW decoders, pinned to the release the engine targets.
 rawmakase-raw = { git = "https://github.com/pch/rawmakase", tag = "v0.14.0" }
 rawmakase-cancel = { git = "https://github.com/pch/rawmakase", tag = "v0.14.0" }

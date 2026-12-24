@@ -12,9 +12,13 @@
 //!   notification says where.
 #![forbid(unsafe_code)]
 
+pub mod appctl;
+pub mod tiles;
+pub mod window;
+
 use rawmakase_extension::protocol::method::{Level, SourceReport, SourceStarted};
 use rawmakase_extension::{Context, Extension, Host, RemoteError, Source};
-use serde_json::{Value, json};
+use serde_json::{json, Value};
 use std::collections::BTreeMap;
 use std::path::PathBuf;
 use std::sync::mpsc;
@@ -49,11 +53,49 @@ pub fn extension() -> Extension {
     });
 
     let command_shared = shared.clone();
+    let film_window: Arc<Mutex<Option<std::process::Child>>> = Arc::new(Mutex::new(None));
     Extension::new()
         .command("convert", move |cx: &Context, run| {
             convert_command(&command_shared, cx, run)
         })
+        .command("film", move |cx: &Context, _run| {
+            film_command(&film_window, cx)
+        })
         .source("converted", Converted { shared })
+}
+
+/// Opens the Film Magazine window as its own process; a second run while
+/// it is open just says so.
+fn film_command(
+    window: &Arc<Mutex<Option<std::process::Child>>>,
+    cx: &Context,
+) -> Result<Value, RemoteError> {
+    let mut slot = window.lock().unwrap();
+    if let Some(child) = slot.as_mut() {
+        if matches!(child.try_wait(), Ok(None)) {
+            let _ = cx.host().status(Some("Film Magazine is already open"));
+            return Ok(json!({"opened": false, "already": true}));
+        }
+    }
+    let exe = std::env::current_exe().map_err(|e| {
+        RemoteError::new(
+            rawmakase_extension::ErrorCode::Busy,
+            format!("the program's own path is unknown: {e}"),
+        )
+    })?;
+    let child = std::process::Command::new(exe)
+        .arg("--film-window")
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .spawn()
+        .map_err(|e| {
+            RemoteError::new(
+                rawmakase_extension::ErrorCode::Busy,
+                format!("the window did not start: {e}"),
+            )
+        })?;
+    *slot = Some(child);
+    Ok(json!({"opened": true}))
 }
 
 /// Extensions the engine converts.
@@ -77,17 +119,18 @@ fn convert_command(
     if settings.get("look").and_then(Value::as_str) == Some("Natural") {
         options.look = hb_engine::convert::Look::Natural;
     }
-    options.gpu = settings
-        .get("gpu")
-        .and_then(Value::as_bool)
-        .unwrap_or(true);
+    options.gpu = settings.get("gpu").and_then(Value::as_bool).unwrap_or(true);
     let subfolder = settings
         .get("subfolder")
         .and_then(Value::as_str)
         .unwrap_or("HB")
         .trim()
         .to_string();
-    let subfolder = if subfolder.is_empty() { "HB".into() } else { subfolder };
+    let subfolder = if subfolder.is_empty() {
+        "HB".into()
+    } else {
+        subfolder
+    };
 
     let photos = run.target.map(|t| t.photos).unwrap_or_default();
     let paths: Vec<PathBuf> = photos
@@ -118,9 +161,9 @@ fn convert_command(
                 "the conversion worker is gone",
             )
         })?;
-    let _ = cx.host().status(Some(&format!(
-        "Hasselblad Engine: {queued} queued"
-    )));
+    let _ = cx
+        .host()
+        .status(Some(&format!("Hasselblad Engine: {queued} queued")));
     Ok(json!({"queued": queued, "skipped": skipped}))
 }
 
@@ -134,20 +177,24 @@ fn run_job(shared: &Arc<Shared>, job: Job) {
         let _ = job.host.status(Some(&format!(
             "Hasselblad Engine: {} of {total}: {}",
             i + 1,
-            path.file_name().map(|n| n.to_string_lossy()).unwrap_or_default()
+            path.file_name()
+                .map(|n| n.to_string_lossy())
+                .unwrap_or_default()
         )));
         match convert_one(path, &job.options, &job.subfolder) {
             Ok(Some(out)) => {
-                let folder = out.parent().unwrap_or(std::path::Path::new("/")).to_path_buf();
+                let folder = out
+                    .parent()
+                    .unwrap_or(std::path::Path::new("/"))
+                    .to_path_buf();
                 written.entry(folder).or_default().push(out);
             }
             Ok(None) => skipped += 1,
             Err(e) => {
                 failed += 1;
-                let _ = job.host.notify(
-                    Level::Warning,
-                    &format!("{}: {e:#}", path.display()),
-                );
+                let _ = job
+                    .host
+                    .notify(Level::Warning, &format!("{}: {e:#}", path.display()));
             }
         }
     }
@@ -188,7 +235,11 @@ fn run_job(shared: &Arc<Shared>, job: Job) {
             " — turn the Converted DNGs source on for this catalog (or add the output folder) to see them";
     }
     let _ = job.host.notify(
-        if failed > 0 { Level::Warning } else { Level::Info },
+        if failed > 0 {
+            Level::Warning
+        } else {
+            Level::Info
+        },
         &summary,
     );
 }

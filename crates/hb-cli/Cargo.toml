@@ -13,6 +13,7 @@ path = "src/main.rs"
 [dependencies]
 hb-color.workspace = true
 hb-engine.workspace = true
+hb-film.workspace = true
 anyhow.workspace = true
 rayon.workspace = true
 image.workspace = true
