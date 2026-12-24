@@ -59,10 +59,23 @@ pub struct Converted {
     pub used_gpu: bool,
 }
 
-/// The camera profile this file gets: fitted data when we have it, else
-/// the camera's published matrix, else the file's own.
+/// The camera profile this file gets. The camera's own embedded matrix is
+/// a per-body factory calibration (with a per-body channel balance in FFF
+/// files), so it is preferred; Adobe's fleet matrix and the static X1D
+/// value are the fallbacks.
 pub fn profile_for(raw: &RawImage, look: Look) -> CameraProfile {
-    let mut p = match raw.cam_xyz {
+    let body_matrix = raw.meta.file_matrix.map(|m| {
+        let mut eff = m;
+        if let Some(ab) = raw.meta.analog_balance {
+            for (row, g) in eff.iter_mut().zip(ab) {
+                for v in row.iter_mut() {
+                    *v *= g;
+                }
+            }
+        }
+        eff
+    });
+    let mut p = match body_matrix.or(raw.cam_xyz) {
         Some(m) => CameraProfile::single(
             "HB Reference",
             hb_color::space::ILLUMINANT_D65,
@@ -102,7 +115,8 @@ pub fn convert(bytes: &[u8], options: &Options) -> Result<Converted> {
     let mut used_gpu = false;
     #[cfg(feature = "gpu")]
     let mut img = if options.gpu {
-        match crate::gpu::demosaic(&m, options.algo, &noise) {
+        // Demosaic and suppression together, one submission per strip.
+        match crate::gpu::demosaic_with(&m, options.algo, &noise, options.suppress) {
             Ok(img) => {
                 used_gpu = true;
                 img
@@ -120,7 +134,9 @@ pub fn convert(bytes: &[u8], options: &Options) -> Result<Converted> {
     let t_demosaic = t1.elapsed().as_secs_f64() * 1000.0;
 
     let t2 = std::time::Instant::now();
-    falsecolor::suppress(&mut img, &noise, options.suppress);
+    if !used_gpu {
+        falsecolor::suppress(&mut img, &noise, options.suppress);
+    }
     let t_suppress = t2.elapsed().as_secs_f64() * 1000.0;
 
     let t3 = std::time::Instant::now();

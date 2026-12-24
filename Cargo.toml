@@ -19,8 +19,9 @@ rayon = "1.11"
 half = "2.7"
 miniz_oxide = "0.9"
 bytemuck = { version = "1", features = ["derive"] }
-# Same wgpu line as RAWmakase 0.14, so the live hook and this engine agree.
-wgpu = { version = "30", default-features = false, features = ["std", "wgsl"] }
+# Same wgpu line as RAWmakase 0.14, so the live hook and this engine agree
+# (the app gets its backends through eframe; standalone we name them).
+wgpu = { version = "30", default-features = false, features = ["std", "wgsl", "metal", "vulkan", "dx12"] }
 pollster = "0.4"
 image = { version = "0.25", default-features = false, features = ["png", "tiff", "jpeg"] }
 serde = { version = "1", features = ["derive"] }

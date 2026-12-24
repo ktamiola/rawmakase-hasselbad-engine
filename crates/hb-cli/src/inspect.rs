@@ -148,35 +148,74 @@ pub fn inspect(path: PathBuf) -> Result<()> {
         );
     }
 
-    // Saturation study: histogram shoulder per channel.
+    // Which matrix calibrates this body better: the camera's own embedded
+    // one or Adobe's fleet value? The one whose assumed-illuminant locus
+    // passes closer to the shot's as-shot neutral wins.
+    if let Some(n) = meta.as_shot_neutral {
+        let residual = |m: &hb_color::mat3::Mat3, name: &str| {
+            let p = hb_color::profile::CameraProfile::single(
+                name,
+                space::ILLUMINANT_D65,
+                *m,
+            );
+            let cct = p.neutral_to_cct(&n);
+            let pred = p.neutral_at(cct);
+            // Angle between the two neutrals, in degrees.
+            let dot: f64 = pred.iter().zip(&n).map(|(a, b)| a * b).sum();
+            let na: f64 = pred.iter().map(|v| v * v).sum::<f64>().sqrt();
+            let nb: f64 = n.iter().map(|v| v * v).sum::<f64>().sqrt();
+            let ang = (dot / (na * nb)).clamp(-1.0, 1.0).acos().to_degrees();
+            println!("  {name}: solved CCT {cct:.0} K, neutral residual {ang:.3}°");
+        };
+        println!("matrix calibration against the as-shot neutral:");
+        if let Some(adobe) = raw.cam_xyz {
+            residual(&adobe, "Adobe fleet matrix");
+        }
+        if let Some(file) = meta.file_matrix {
+            let mut eff = file;
+            if let Some(ab) = meta.analog_balance {
+                for (row, g) in eff.iter_mut().zip(ab) {
+                    for v in row.iter_mut() {
+                        *v *= g;
+                    }
+                }
+            }
+            residual(&eff, "camera's embedded matrix (AB folded)");
+        }
+    }
+
+    // Saturation study: histogram shoulder per channel (2×2 quads so
+    // every CFA channel is probed).
     let m = raw.mosaic_view();
     let [l, t, w, h] = raw.visible;
     let mut over = [[0u64; 3]; 4]; // per channel: count ≥ 0.99, ≥ 0.999, == max
     let mut maxv = [0f32; 4];
-    for y in (t..t + h).step_by(2) {
-        for x in (l..l + w).step_by(2) {
-            let c = raw.cfa.channel4(x, y);
-            let v = m.get(x, y);
-            if v > maxv[c] {
-                maxv[c] = v;
+    let mut probe = |f: &mut dyn FnMut(usize, f32)| {
+        for y in (t..t + h - 1).step_by(6) {
+            for x in (l..l + w - 1).step_by(6) {
+                for (dx, dy) in [(0, 0), (1, 0), (0, 1), (1, 1)] {
+                    let c = raw.cfa.channel4(x + dx, y + dy);
+                    f(c, m.get(x + dx, y + dy));
+                }
             }
         }
-    }
-    for y in (t..t + h).step_by(2) {
-        for x in (l..l + w).step_by(2) {
-            let c = raw.cfa.channel4(x, y);
-            let v = m.get(x, y);
-            if v >= maxv[c] - 1e-6 {
-                over[c][2] += 1;
-            }
-            if v >= 0.999 * maxv[c] {
-                over[c][1] += 1;
-            }
-            if v >= 0.99 * maxv[c] {
-                over[c][0] += 1;
-            }
+    };
+    probe(&mut |c, v| {
+        if v > maxv[c] {
+            maxv[c] = v;
         }
-    }
+    });
+    probe(&mut |c, v| {
+        if v >= maxv[c] - 1e-6 {
+            over[c][2] += 1;
+        }
+        if v >= 0.999 * maxv[c] {
+            over[c][1] += 1;
+        }
+        if v >= 0.99 * maxv[c] {
+            over[c][0] += 1;
+        }
+    });
     println!(
         "saturation: normalized max per channel {maxv:?}; pixels at ≥99% / ≥99.9% / == max: {over:?}"
     );

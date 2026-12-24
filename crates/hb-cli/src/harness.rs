@@ -631,27 +631,35 @@ pub fn parity(a: &Args) -> Result<()> {
         height: raw.height,
         cfa: raw.cfa,
     };
-    let cpu = demosaic::run(Algo::Rcd, &m, &noise);
-    let gpu = hb_engine::gpu::demosaic(&m, Algo::Rcd, &noise)?;
-    let mut max_d = 0f32;
-    let mut mean_d = 0f64;
-    let [l, t, w, h] = raw.visible;
-    for y in t + 8..t + h - 8 {
-        for x in l + 8..l + w - 8 {
-            let pa = cpu.at(x, y);
-            let pb = gpu.at(x, y);
-            for c in 0..3 {
-                let d = (pa[c] - pb[c]).abs();
-                max_d = max_d.max(d);
-                mean_d += d as f64;
+    let compare = |name: &str, cpu: &RgbImage, gpu: &RgbImage, tol: f32| -> Result<()> {
+        let mut max_d = 0f32;
+        let mut mean_d = 0f64;
+        let [l, t, w, h] = raw.visible;
+        for y in t + 16..t + h - 16 {
+            for x in l + 16..l + w - 16 {
+                let pa = cpu.at(x, y);
+                let pb = gpu.at(x, y);
+                for c in 0..3 {
+                    let d = (pa[c] - pb[c]).abs();
+                    max_d = max_d.max(d);
+                    mean_d += d as f64;
+                }
             }
         }
-    }
-    mean_d /= ((w - 16) * (h - 16) * 3) as f64;
-    println!("GPU vs CPU (rcd): max |Δ| {max_d:.2e}, mean |Δ| {mean_d:.2e}");
-    if max_d > 2e-3 {
-        bail!("parity gate failed: max {max_d:.2e} > 2e-3");
-    }
-    println!("parity gate passed (≤ 2e-3)");
+        mean_d /= ((w - 32) * (h - 32) * 3) as f64;
+        println!("GPU vs CPU ({name}): max |Δ| {max_d:.2e}, mean |Δ| {mean_d:.2e}");
+        if max_d > tol {
+            bail!("parity gate failed for {name}: max {max_d:.2e} > {tol:.0e}");
+        }
+        Ok(())
+    };
+    let cpu = demosaic::run(Algo::Lmmse, &m, &noise);
+    let gpu = hb_engine::gpu::demosaic(&m, Algo::Lmmse, &noise)?;
+    compare("lmmse", &cpu, &gpu, 2e-3)?;
+    let mut cpu_s = demosaic::run(Algo::Lmmse, &m, &noise);
+    hb_engine::falsecolor::suppress(&mut cpu_s, &noise, 1.0);
+    let gpu_s = hb_engine::gpu::demosaic_with(&m, Algo::Lmmse, &noise, 1.0)?;
+    compare("lmmse+suppress", &cpu_s, &gpu_s, 5e-3)?;
+    println!("parity gates passed");
     Ok(())
 }
