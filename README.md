@@ -37,6 +37,8 @@ converts the 51 MP frame in 0.77 s on an M2 Max.
    embedded (Reference), or with a subtle banding-gated look on top
    (Natural). The DNG round-trips through `rawmakase-raw` in the tests and
    opens in RAWmakase and Lightroom.
+   The source's metadata comes along: the EXIF (lens, dates, exposure,
+   serial numbers), GPS, XMP, IPTC and Hasselblad's maker note.
 
 ## Layout
 
@@ -54,7 +56,7 @@ converts the 51 MP frame in 0.77 s on an M2 Max.
 ## Quick start
 
 ```sh
-cargo test                       # 29 tests, incl. DNG round trips through rawmakase-raw
+cargo test                       # 31 tests, incl. DNG round trips through rawmakase-raw
 cargo build --release
 ./target/release/hb inspect eval/data/x1d.3FR
 ./target/release/hb convert eval/data/x1d.3FR --out out.dng --gpu

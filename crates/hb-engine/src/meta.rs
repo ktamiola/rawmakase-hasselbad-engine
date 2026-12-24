@@ -62,7 +62,65 @@ pub struct Meta {
     pub tag_19: Option<RawEntry>,
     /// Every maker-note entry, for `inspect`.
     pub maker_entries: Vec<RawEntry>,
+    /// The descriptive metadata a conversion carries over unchanged.
+    pub source: SourceTags,
 }
+
+/// The source file's own metadata directories, for the DNG writer to carry
+/// over. Values are little-endian whatever the source's byte order, and
+/// pointers between directories are left out: the writer makes its own.
+#[derive(Clone, Debug, Default)]
+pub struct SourceTags {
+    /// The descriptive tags of IFD0 ([`MAIN_TAGS`]).
+    pub main: Vec<RawEntry>,
+    /// The whole EXIF directory. A maker note is here only when it is not
+    /// Hasselblad's, as the bytes the file holds.
+    pub exif: Vec<RawEntry>,
+    pub gps: Vec<RawEntry>,
+    pub interop: Vec<RawEntry>,
+    /// The entries of Hasselblad's maker note. Its offsets count from the
+    /// file's start, so it is written anew rather than copied as bytes.
+    pub maker: Vec<RawEntry>,
+}
+
+/// The IFD0 tags that describe the photo rather than the file's layout or
+/// its color, which the writer decides for itself.
+const MAIN_TAGS: &[u16] = &[
+    269,   // DocumentName
+    270,   // ImageDescription
+    271,   // Make
+    272,   // Model
+    282,   // XResolution
+    283,   // YResolution
+    296,   // ResolutionUnit
+    305,   // Software: the camera's firmware
+    306,   // DateTime
+    315,   // Artist
+    316,   // HostComputer
+    700,   // XMP
+    18246, // Rating
+    18249, // RatingPercent
+    33432, // Copyright
+    IPTC,
+    34377, // Photoshop image resources
+    40091, // XPTitle
+    40092, // XPComment
+    40093, // XPAuthor
+    40094, // XPKeywords
+    40095, // XPSubject
+    50735, // CameraSerialNumber
+    50736, // LensInfo
+    50740, // DNGPrivateData
+    50827, // OriginalRawFileName
+];
+
+const IPTC: u16 = 33723;
+const EXIF_IFD: u16 = 34665;
+const GPS_IFD: u16 = 34853;
+const INTEROP_IFD: u16 = 40965;
+const MAKER_NOTE: u16 = 37500;
+const T_UNDEFINED: u16 = 7;
+const T_IFD: u16 = 13;
 
 const TYPE_SIZE: [usize; 14] = [0, 1, 1, 2, 4, 8, 1, 1, 2, 4, 8, 4, 8, 4];
 
@@ -115,7 +173,11 @@ impl<'a> Reader<'a> {
             } else {
                 self.u32(e + 8)? as usize
             };
-            let data = self.bytes.get(src..src + size)?.to_vec();
+            // One entry pointing past the file doesn't cost the others.
+            let Some(data) = self.bytes.get(src..src + size) else {
+                continue;
+            };
+            let data = data.to_vec();
             entries.push(RawEntry {
                 tag,
                 typ,
@@ -126,9 +188,43 @@ impl<'a> Reader<'a> {
         let next = self.u32(at + 2 + 12 * n)? as usize;
         Some((entries, next))
     }
+
+    /// Where the value of the entry `tag` of the IFD at `at` is.
+    fn value_offset(&self, at: usize, tag: u16) -> Option<usize> {
+        let n = self.u16(at)? as usize;
+        let e = (0..n)
+            .map(|i| at + 2 + 12 * i)
+            .find(|e| self.u16(*e) == Some(tag))?;
+        let size = type_size(self.u16(e + 2)?).checked_mul(self.u32(e + 4)? as usize)?;
+        if size <= 4 {
+            Some(e + 8)
+        } else {
+            Some(self.u32(e + 8)? as usize)
+        }
+    }
+
+    /// Where the maker note of the EXIF directory starts.
+    fn maker_note_offset(&self) -> Option<usize> {
+        let ifd0 = self.u32(4)? as usize;
+        let exif = self.u32(self.value_offset(ifd0, EXIF_IFD)?)? as usize;
+        self.value_offset(exif, MAKER_NOTE)
+    }
 }
 
 impl RawEntry {
+    /// The entry with its values in little-endian order.
+    fn into_little(mut self, little: bool) -> Self {
+        let width = match self.typ {
+            3 | 8 => 2,
+            4 | 5 | 9 | 10 | 11 | 13 => 4,
+            12 => 8,
+            _ => 1,
+        };
+        if !little && width > 1 {
+            self.data.chunks_exact_mut(width).for_each(<[u8]>::reverse);
+        }
+        self
+    }
     /// The first value as an integer, following the entry's type.
     pub fn int(&self, little: bool) -> Option<i64> {
         self.ints(little).into_iter().next()
@@ -298,7 +394,65 @@ pub fn read(bytes: &[u8]) -> Result<Meta> {
             }
         }
     }
+    meta.source = source_tags(&r);
     Ok(meta)
+}
+
+/// Collects what [`SourceTags`] carries over.
+fn source_tags(r: &Reader) -> SourceTags {
+    let mut out = SourceTags::default();
+    let Some((ifd0, _)) = r.u32(4).and_then(|at| r.ifd(at as usize)) else {
+        return out;
+    };
+    // The directory an entry of `from` points to.
+    let directory = |from: &[RawEntry], tag: u16| -> Vec<RawEntry> {
+        from.iter()
+            .find(|e| e.tag == tag)
+            .and_then(|e| e.int(r.little))
+            .and_then(|at| r.ifd(at as usize))
+            .map(|(entries, _)| entries)
+            .unwrap_or_default()
+    };
+    let carried = |entries: Vec<RawEntry>| -> Vec<RawEntry> {
+        entries
+            .into_iter()
+            .filter(|e| e.count > 0 && e.typ != T_IFD && e.tag != INTEROP_IFD)
+            .map(|e| e.into_little(r.little))
+            .collect()
+    };
+    let exif = directory(&ifd0, EXIF_IFD);
+    out.gps = carried(directory(&ifd0, GPS_IFD));
+    out.interop = carried(directory(&exif, INTEROP_IFD));
+    out.exif = carried(exif);
+
+    let hasselblad = ifd0
+        .iter()
+        .any(|e| e.tag == 271 && e.text().to_ascii_uppercase().starts_with("HASSELBLAD"));
+    if hasselblad {
+        out.maker = r
+            .maker_note_offset()
+            .and_then(|at| r.ifd(at))
+            .map(|(entries, _)| carried(entries))
+            .unwrap_or_default();
+        if !out.maker.is_empty() {
+            out.exif.retain(|e| e.tag != MAKER_NOTE);
+        }
+    }
+
+    let main = ifd0.into_iter().filter(|e| MAIN_TAGS.contains(&e.tag));
+    out.main = main
+        .map(|mut e| {
+            if e.tag == IPTC {
+                // A byte stream that files often label LONG: its bytes are
+                // never swapped.
+                e.typ = T_UNDEFINED;
+                e.count = e.data.len() as u32;
+            }
+            e
+        })
+        .collect();
+    out.main = carried(out.main);
+    out
 }
 
 /// Tags that appear both in IFDs and the maker note (FFF files put the

@@ -260,7 +260,7 @@ mod tests {
             shutter: 0.01,
             aperture: 4.0,
             focal: 45.0,
-            date_time: String::new(),
+            ..Default::default()
         };
         let bytes = hb_engine::dng::write_bayer(
             &mosaic,

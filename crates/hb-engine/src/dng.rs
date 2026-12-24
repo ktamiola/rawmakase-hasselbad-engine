@@ -13,9 +13,11 @@
 //! reader in this module's tests.
 
 use crate::RgbImage;
+use crate::meta::{RawEntry, SourceTags};
 use half::f16;
 use hb_color::profile::CameraProfile;
 use rayon::prelude::*;
+use std::collections::BTreeMap;
 
 /// How many stops above diffuse white the linear DNG keeps.
 pub const HEADROOM_STOPS: f64 = 4.0;
@@ -30,11 +32,26 @@ const T_UNDEFINED: u16 = 7;
 const T_SRATIONAL: u16 = 10;
 const T_FLOAT: u16 = 11;
 
+const MAKER_NOTE: u16 = 37500;
+const EXIF_VERSION: &[u8; 4] = b"0230";
+const ENGINE: &str = "hb-engine 0.1";
+
 struct Entry {
     tag: u16,
     typ: u16,
     count: u32,
     payload: Vec<u8>,
+}
+
+impl From<&RawEntry> for Entry {
+    fn from(e: &RawEntry) -> Self {
+        Entry {
+            tag: e.tag,
+            typ: e.typ,
+            count: e.count,
+            payload: e.data.clone(),
+        }
+    }
 }
 
 fn e_u16s(tag: u16, v: &[u16]) -> Entry {
@@ -111,6 +128,7 @@ fn srational_of(v: f64) -> (i32, i32) {
 }
 
 /// What the writer needs to describe the source shot.
+#[derive(Clone, Debug, Default)]
 pub struct ShotInfo {
     pub make: String,
     pub model: String,
@@ -123,6 +141,10 @@ pub struct ShotInfo {
     pub aperture: f64,
     pub focal: f64,
     pub date_time: String,
+    pub lens: String,
+    /// The source file's own metadata, carried over as it is. The fields
+    /// above stand in where it has no tag of its own.
+    pub source: SourceTags,
 }
 
 /// The profile payload embedded into the DNG.
@@ -211,11 +233,46 @@ struct Block {
     bytes: Vec<u8>,
 }
 
-/// Lays out IFD0 → SubIFD (raw) → EXIF → heap → blocks and serializes.
+/// The bytes of a directory's table: the count, the entries, the next IFD.
+fn table_size(entries: usize) -> usize {
+    2 + 12 * entries + 4
+}
+
+/// A directory with its out-of-line values right behind it, for a place
+/// `at` bytes into the file. Its length doesn't depend on `at`.
+fn directory_at(entries: &[Entry], at: usize) -> Vec<u8> {
+    let mut table = (entries.len() as u16).to_le_bytes().to_vec();
+    let mut heap: Vec<u8> = Vec::new();
+    for e in entries {
+        table.extend_from_slice(&e.tag.to_le_bytes());
+        table.extend_from_slice(&e.typ.to_le_bytes());
+        table.extend_from_slice(&e.count.to_le_bytes());
+        if e.payload.len() > 4 {
+            let value = at + table_size(entries.len()) + heap.len();
+            table.extend_from_slice(&(value as u32).to_le_bytes());
+            heap.extend_from_slice(&e.payload);
+            if heap.len() % 2 == 1 {
+                heap.push(0);
+            }
+        } else {
+            let mut four = [0u8; 4];
+            four[..e.payload.len()].copy_from_slice(&e.payload);
+            table.extend_from_slice(&four);
+        }
+    }
+    table.extend_from_slice(&0u32.to_le_bytes()); // next IFD
+    table.extend_from_slice(&heap);
+    table
+}
+
+/// Lays out IFD0 → SubIFD (raw) → EXIF → GPS → interoperability → heap →
+/// blocks and serializes. The last two directories, and the maker note in
+/// the EXIF's heap, are there when `source` has them.
 fn assemble(
     mut ifd0: Vec<Entry>,
     mut sub: Vec<Entry>,
     mut exif: Vec<Entry>,
+    source: &SourceTags,
     thumb: Block,
     strips: Vec<Block>,
     sub_strip_tag_bytes: usize,
@@ -229,23 +286,42 @@ fn assemble(
     sub.push(e_u32s(273, &vec![0u32; strips.len()]));
     sub.push(e_u32s(279, &strip_counts));
     let _ = sub_strip_tag_bytes;
+    let mut gps: Vec<Entry> = source.gps.iter().map(Entry::from).collect();
+    let mut interop: Vec<Entry> = source.interop.iter().map(Entry::from).collect();
+    let mut maker: Vec<Entry> = source.maker.iter().map(Entry::from).collect();
+    if !gps.is_empty() {
+        ifd0.push(e_u32s(34853, &[0]));
+    }
+    if !interop.is_empty() {
+        exif.push(e_u32s(40965, &[0]));
+    }
+    maker.sort_by_key(|e| e.tag);
+    if !maker.is_empty() {
+        // Sized now, written once its place is known.
+        exif.push(e_bytes(MAKER_NOTE, T_UNDEFINED, &directory_at(&maker, 0)));
+    }
 
     ifd0.sort_by_key(|e| e.tag);
     sub.sort_by_key(|e| e.tag);
     exif.sort_by_key(|e| e.tag);
+    gps.sort_by_key(|e| e.tag);
+    interop.sort_by_key(|e| e.tag);
 
-    let table = |n: usize| 2 + 12 * n + 4;
+    // A directory without entries is not written.
+    let table = |ifd: &[Entry]| if ifd.is_empty() { 0 } else { table_size(ifd.len()) };
     let ifd0_off = 8usize;
-    let sub_off = ifd0_off + table(ifd0.len());
-    let exif_off = sub_off + table(sub.len());
-    let mut heap_off = exif_off + table(exif.len());
+    let sub_off = ifd0_off + table(&ifd0);
+    let exif_off = sub_off + table(&sub);
+    let gps_off = exif_off + table(&exif);
+    let interop_off = gps_off + table(&gps);
+    let mut heap_off = interop_off + table(&interop);
     if heap_off % 2 == 1 {
         heap_off += 1;
     }
     // Heap layout.
     let mut heap_size = 0usize;
     let mut offsets: Vec<Vec<Option<u32>>> = Vec::new();
-    for ifd in [&ifd0, &sub, &exif] {
+    for ifd in [&ifd0, &sub, &exif, &gps, &interop] {
         let mut offs = Vec::new();
         for e in ifd.iter() {
             if e.payload.len() > 4 {
@@ -276,6 +352,16 @@ fn assemble(
             273 => e.payload = thumb_off.to_le_bytes().to_vec(),
             330 => e.payload = (sub_off as u32).to_le_bytes().to_vec(),
             34665 => e.payload = (exif_off as u32).to_le_bytes().to_vec(),
+            34853 => e.payload = (gps_off as u32).to_le_bytes().to_vec(),
+            _ => {}
+        }
+    }
+    for (e, off) in exif.iter_mut().zip(&offsets[2]) {
+        match (e.tag, off) {
+            (40965, _) => e.payload = (interop_off as u32).to_le_bytes().to_vec(),
+            (MAKER_NOTE, Some(at)) if !maker.is_empty() => {
+                e.payload = directory_at(&maker, *at as usize);
+            }
             _ => {}
         }
     }
@@ -290,7 +376,11 @@ fn assemble(
     out.extend_from_slice(b"II*\0");
     out.extend_from_slice(&(ifd0_off as u32).to_le_bytes());
     let mut heap: Vec<u8> = Vec::with_capacity(heap_size);
-    for (ifd, offs) in [&ifd0, &sub, &exif].into_iter().zip(&offsets) {
+    let ifds = [&ifd0, &sub, &exif, &gps, &interop];
+    for (ifd, offs) in ifds.into_iter().zip(&offsets) {
+        if ifd.is_empty() {
+            continue;
+        }
         out.extend_from_slice(&(ifd.len() as u16).to_le_bytes());
         for (e, off) in ifd.iter().zip(offs) {
             out.extend_from_slice(&e.tag.to_le_bytes());
@@ -333,8 +423,32 @@ fn assemble(
     out
 }
 
+/// `base` with the source's entries in place of its own of the same tag.
+fn with_source(base: Vec<Entry>, source: &[RawEntry]) -> Vec<Entry> {
+    let mut out: BTreeMap<u16, Entry> = base.into_iter().map(|e| (e.tag, e)).collect();
+    for e in source {
+        let mut e = Entry::from(e);
+        if matches!(e.tag, 306 | 36867 | 36868) {
+            exif_date(&mut e.payload);
+        }
+        out.insert(e.tag, e);
+    }
+    out.into_values().collect()
+}
+
+/// Phocus writes "2019-05-31T14:59:00" where EXIF has "2019:05:31 14:59:00",
+/// the only form most readers take.
+fn exif_date(date: &mut [u8]) {
+    if date.len() >= 19 && date[4] == b'-' && date[7] == b'-' && matches!(date[10], b'T' | b' ') {
+        date[4] = b':';
+        date[7] = b':';
+        date[10] = b' ';
+    }
+}
+
 fn common_ifd0(shot: &ShotInfo, thumb: &(Vec<u8>, usize, usize)) -> Vec<Entry> {
-    vec![
+    let base = vec![
+        e_ascii(11, ENGINE), // ProcessingSoftware
         e_u32s(254, &[1]), // reduced-resolution preview
         e_u32s(256, &[thumb.1 as u32]),
         e_u32s(257, &[thumb.2 as u32]),
@@ -347,7 +461,7 @@ fn common_ifd0(shot: &ShotInfo, thumb: &(Vec<u8>, usize, usize)) -> Vec<Entry> {
         e_u16s(277, &[3]),
         e_u32s(278, &[thumb.2 as u32]),
         e_u16s(284, &[1]),
-        e_ascii(305, "hb-engine 0.1"),
+        e_ascii(305, ENGINE),
         e_bytes(50706, T_BYTE, &[1, 4, 0, 0]), // DNGVersion
         e_bytes(50707, T_BYTE, &[1, 4, 0, 0]), // DNGBackwardVersion
         e_ascii(50708, &format!("{} {}", shot.make, shot.model)),
@@ -359,11 +473,14 @@ fn common_ifd0(shot: &ShotInfo, thumb: &(Vec<u8>, usize, usize)) -> Vec<Entry> {
                 rational_of(shot.neutral[2]),
             ],
         ),
-    ]
+    ];
+    with_source(base, &shot.source.main)
 }
 
-fn exif_entries(shot: &ShotInfo) -> Vec<Entry> {
-    let mut exif = vec![e_bytes(36864, T_UNDEFINED, b"0230")];
+/// The EXIF directory of a `width` × `height` image: the source's own, and
+/// from `shot` what it lacks.
+fn exif_entries(shot: &ShotInfo, width: usize, height: usize) -> Vec<Entry> {
+    let mut exif = Vec::new();
     if shot.shutter > 0.0 {
         exif.push(e_rationals(33434, &[rational_of(shot.shutter)]));
     }
@@ -378,6 +495,24 @@ fn exif_entries(shot: &ShotInfo) -> Vec<Entry> {
     }
     if shot.focal > 0.0 {
         exif.push(e_rationals(37386, &[rational_of(shot.focal)]));
+    }
+    if !shot.lens.is_empty() {
+        exif.push(e_ascii(42036, &shot.lens));
+    }
+    let mut exif = with_source(exif, &shot.source.exif);
+    for e in exif.iter_mut() {
+        match e.tag {
+            // The size of the image written, not of the source's.
+            40962 => *e = e_u32s(40962, &[width as u32]),
+            40963 => *e = e_u32s(40963, &[height as u32]),
+            _ => {}
+        }
+    }
+    // LensModel came with EXIF 2.3; a later version stays.
+    match exif.iter_mut().find(|e| e.tag == 36864) {
+        Some(e) if e.payload.as_slice() >= EXIF_VERSION.as_slice() => {}
+        Some(e) => *e = e_bytes(36864, T_UNDEFINED, EXIF_VERSION),
+        None => exif.push(e_bytes(36864, T_UNDEFINED, EXIF_VERSION)),
     }
     exif
 }
@@ -442,7 +577,8 @@ pub fn write_linear(
     assemble(
         ifd0,
         sub,
-        exif_entries(shot),
+        exif_entries(shot, w, h),
+        &shot.source,
         Block { bytes: thumb.0 },
         strips,
         0,
@@ -508,7 +644,8 @@ pub fn write_bayer(
     assemble(
         ifd0,
         sub,
-        exif_entries(shot),
+        exif_entries(shot, width, height),
+        &shot.source,
         Block { bytes: thumb.0 },
         strips,
         0,
@@ -539,6 +676,7 @@ mod tests {
             aperture: 4.0,
             focal: 45.0,
             date_time: "2026:01:01 12:00:00".into(),
+            ..Default::default()
         }
     }
 
@@ -620,5 +758,171 @@ mod tests {
             let want = (mosaic[i] * 60000.0).round() as u16;
             assert_eq!(*v, want, "sample {i}");
         }
+    }
+
+    /// A big-endian field: tag, type, count, value bytes.
+    type Field = (u16, u16, u32, Vec<u8>);
+
+    /// A big-endian directory for a place `at` bytes into the file, its
+    /// longer values behind it.
+    fn big_directory(fields: &[Field], at: usize) -> Vec<u8> {
+        let mut table = (fields.len() as u16).to_be_bytes().to_vec();
+        let mut heap: Vec<u8> = Vec::new();
+        for (tag, typ, count, value) in fields {
+            table.extend(tag.to_be_bytes());
+            table.extend(typ.to_be_bytes());
+            table.extend(count.to_be_bytes());
+            if value.len() > 4 {
+                let to = at + table_size(fields.len()) + heap.len();
+                table.extend((to as u32).to_be_bytes());
+                heap.extend(value);
+            } else {
+                let mut four = value.clone();
+                four.resize(4, 0);
+                table.extend(four);
+            }
+        }
+        table.extend([0; 4]);
+        table.extend(heap);
+        table
+    }
+
+    fn text(tag: u16, s: &str) -> Field {
+        let v = [s.as_bytes(), b"\0"].concat();
+        (tag, T_ASCII, v.len() as u32, v)
+    }
+
+    /// A big-endian source, as Phocus writes FFF files, with every kind of
+    /// directory a conversion carries over.
+    fn big_endian_source() -> Vec<u8> {
+        let longs = |v: &[u32]| -> Vec<u8> { v.iter().flat_map(|x| x.to_be_bytes()).collect() };
+        let pointer = |tag, at: usize| (tag, T_LONG, 1, longs(&[at as u32]));
+        let (exif_at, gps_at, interop_at, maker_at) = (1000, 2000, 3000, 4000);
+        let maker = big_directory(
+            &[
+                (0x11, T_LONG, 1, longs(&[15])),
+                text(0x15, "X1D II 50C"),
+                (0x46, T_RATIONAL, 1, longs(&[1000, 1000])),
+            ],
+            maker_at,
+        );
+        let ifd0 = [
+            text(271, "Hasselblad"),
+            text(272, "Hasselblad X1DM2-50c"),
+            (273, T_LONG, 1, longs(&[12345])), // layout: not carried over
+            text(305, "10.00.07.69"),
+            text(315, "A Photographer"),
+            (700, T_BYTE, 9, b"<x:xmp/>\n".to_vec()),
+            (33723, T_LONG, 2, vec![0x1c, 2, 0, 0, 2, 0, 4, 0]),
+            pointer(34665, exif_at),
+            pointer(34853, gps_at),
+        ];
+        let exif = [
+            (33434, T_RATIONAL, 1, longs(&[1, 320])),
+            (36864, T_UNDEFINED, 4, b"0210".to_vec()),
+            text(36867, "2019-05-31T14:59:00"),
+            (37500, T_UNDEFINED, maker.len() as u32, vec![0; maker.len()]),
+            (40962, T_SHORT, 1, 8272u16.to_be_bytes().to_vec()),
+            pointer(40965, interop_at),
+            (42034, T_RATIONAL, 4, longs(&[21, 1, 21, 1, 4, 1, 4, 1])),
+            text(42036, "XCD 21"),
+            text(42037, "LENS-SERIAL"),
+        ];
+        let gps = [
+            text(1, "N"),
+            (2, T_RATIONAL, 3, longs(&[57, 1, 42, 1, 0, 1])),
+        ];
+        let interop = [text(1, "R98")];
+
+        let mut file = b"MM\0*".to_vec();
+        file.extend(longs(&[8]));
+        let mut place = |at: usize, bytes: &[u8]| {
+            assert!(file.len() <= at);
+            file.resize(at, 0);
+            file.extend(bytes);
+        };
+        place(8, &big_directory(&ifd0, 8));
+        let mut e = big_directory(&exif, exif_at);
+        // The maker note's bytes sit apart, as an offset from the file's start.
+        e[2 + 12 * 3 + 8..][..4].copy_from_slice(&(maker_at as u32).to_be_bytes());
+        place(exif_at, &e);
+        place(gps_at, &big_directory(&gps, gps_at));
+        place(interop_at, &big_directory(&interop, interop_at));
+        place(maker_at, &maker);
+        file
+    }
+
+    /// Lens, GPS, maker note and the rest of the source's metadata arrive in
+    /// the DNG, read back both by our reader and by RAWmakase's.
+    #[test]
+    fn the_source_metadata_is_carried_over() {
+        let source = crate::meta::read(&big_endian_source()).expect("source");
+        assert_eq!(source.source.maker.len(), 3);
+        let shot = ShotInfo {
+            source: source.source,
+            ..shot()
+        };
+        let p = profile::x1d_reference();
+        let bytes = write_linear(
+            &RgbImage::new(64, 40),
+            &shot,
+            &EmbeddedProfile {
+                profile: &p,
+                baseline_offset: 0.0,
+            },
+            flat_thumb(),
+        );
+
+        let info = rawmakase_raw::open(&bytes).expect("open");
+        assert_eq!(info.lens, "XCD 21");
+        assert_eq!((info.raw_width, info.raw_height), (64, 40));
+
+        let out = crate::meta::read(&bytes).expect("read back");
+        assert_eq!(out.lens, "XCD 21");
+        assert_eq!(out.model, "Hasselblad X1DM2-50c");
+        assert_eq!(out.software, "10.00.07.69");
+        assert_eq!((out.shutter, out.sensor_code), (1.0 / 320.0, Some(15)));
+        assert_eq!(out.total_gain, Some(1.0));
+
+        let get = |entries: &[RawEntry], tag: u16| {
+            entries
+                .iter()
+                .find(|e| e.tag == tag)
+                .unwrap_or_else(|| panic!("tag {tag} is missing"))
+                .clone()
+        };
+        let s = &out.source;
+        assert_eq!(get(&s.main, 315).text(), "A Photographer");
+        assert_eq!(get(&s.main, 700).data, b"<x:xmp/>\n");
+        assert_eq!(get(&s.main, 33723).data, [0x1c, 2, 0, 0, 2, 0, 4, 0]);
+        assert_eq!(get(&s.exif, 36864).data, EXIF_VERSION);
+        assert_eq!(get(&s.exif, 36867).text(), "2019:05:31 14:59:00");
+        assert_eq!(get(&s.exif, 40962).int(true), Some(64));
+        assert_eq!(get(&s.exif, 42034).reals(true), [21.0, 21.0, 4.0, 4.0]);
+        assert_eq!(get(&s.exif, 42037).text(), "LENS-SERIAL");
+        // From the shot, as the source has none.
+        assert_eq!(get(&s.exif, 37386).reals(true), [45.0]);
+        assert_eq!(get(&s.gps, 2).reals(true), [57.0, 42.0, 0.0]);
+        assert_eq!(get(&s.interop, 1).text(), "R98");
+        assert_eq!(get(&s.maker, 0x15).text(), "X1D II 50C");
+    }
+
+    /// A lens known only from elsewhere in the file is still named.
+    #[test]
+    fn a_lens_without_its_own_tag_is_written() {
+        let shot = ShotInfo {
+            lens: "XCD 45".into(),
+            ..shot()
+        };
+        let bytes = write_bayer(
+            &[0.5; 48 * 32],
+            48,
+            32,
+            [0, 1, 1, 2],
+            &shot,
+            &profile::X1D_XYZ_TO_CAM_D65,
+            flat_thumb(),
+        );
+        assert_eq!(rawmakase_raw::open(&bytes).expect("open").lens, "XCD 45");
     }
 }

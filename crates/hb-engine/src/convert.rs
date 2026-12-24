@@ -205,22 +205,7 @@ pub fn thumbnail(c: &Converted, long_edge: usize) -> (Vec<u8>, usize, usize) {
 pub fn convert_to_dng(bytes: &[u8], options: &Options) -> Result<(Vec<u8>, Converted)> {
     let c = convert(bytes, options)?;
     let profile = profile_for(&c.raw, options.look);
-    let neutral = [
-        1.0 / c.raw.wb[0] as f64,
-        1.0,
-        1.0 / c.raw.wb[2] as f64,
-    ];
-    let shot = ShotInfo {
-        make: c.raw.make.clone(),
-        model: c.raw.model.clone(),
-        orientation: c.raw.orientation,
-        neutral,
-        iso: c.raw.meta.iso,
-        shutter: c.raw.meta.shutter,
-        aperture: c.raw.meta.aperture,
-        focal: c.raw.meta.focal,
-        date_time: c.raw.meta.date_time.clone(),
-    };
+    let shot = shot_info(&c.raw);
     let thumb = thumbnail(&c, 256);
     let dng = dng::write_linear(
         &c.rgb,
@@ -234,7 +219,7 @@ pub fn convert_to_dng(bytes: &[u8], options: &Options) -> Result<(Vec<u8>, Conve
     Ok((dng, c))
 }
 
-/// The shot info of a raw, for harness DNGs.
+/// The shot info of a raw, with the metadata its DNG carries over.
 pub fn shot_info(raw: &RawImage) -> ShotInfo {
     ShotInfo {
         make: raw.make.clone(),
@@ -246,6 +231,8 @@ pub fn shot_info(raw: &RawImage) -> ShotInfo {
         aperture: raw.meta.aperture,
         focal: raw.meta.focal,
         date_time: raw.meta.date_time.clone(),
+        lens: raw.meta.lens.clone(),
+        source: raw.meta.source.clone(),
     }
 }
 
