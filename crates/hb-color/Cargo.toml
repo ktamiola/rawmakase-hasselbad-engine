@@ -1,0 +1,9 @@
+[package]
+name = "hb-color"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+description = "Color science for the Hasselblad engine: CIE spaces, CIEDE2000, DNG-style camera profiles, profile fitting and look generation"
+
+[dependencies]

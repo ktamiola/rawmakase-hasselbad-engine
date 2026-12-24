@@ -1,0 +1,19 @@
+[package]
+name = "hb-cli"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+description = "Command line for the Hasselblad engine: convert, inspect, and the quality evaluation harness"
+
+[[bin]]
+name = "hb"
+path = "src/main.rs"
+
+[dependencies]
+hb-color.workspace = true
+hb-engine.workspace = true
+anyhow.workspace = true
+rayon.workspace = true
+image.workspace = true
+serde_json.workspace = true

@@ -1,0 +1,8 @@
+/target
+/eval/data/
+/eval/out/
+/upstream/
+*.dng
+*.tiff
+*.tif
+.DS_Store

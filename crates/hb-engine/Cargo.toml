@@ -1,0 +1,23 @@
+[package]
+name = "hb-engine"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+description = "Hasselblad 50 MP RAW conversion engine: decode via rawmakase-raw, calibrated demosaic, false-color suppression, highlight reconstruction and linear DNG output, on CPU and GPU"
+
+[features]
+default = ["gpu"]
+gpu = ["dep:wgpu", "dep:pollster", "dep:bytemuck"]
+
+[dependencies]
+hb-color.workspace = true
+rawmakase-raw.workspace = true
+rawmakase-cancel.workspace = true
+anyhow.workspace = true
+rayon.workspace = true
+half.workspace = true
+miniz_oxide.workspace = true
+wgpu = { workspace = true, optional = true }
+pollster = { workspace = true, optional = true }
+bytemuck = { workspace = true, optional = true }
