@@ -1,8 +1,9 @@
 //! The evaluation harness: known-truth demosaic scoring from real files
 //! (`truth`), synthetic targets with exact ground truth (`synth`), probe
 //! DNGs rendered through the installed RAWmakase for app-side scoring
-//! (`appcheck`), render comparison (`compare-tiff`), timings (`bench`) and
-//! GPU parity (`parity`).
+//! (`appcheck`), render comparison (`compare-tiff`), known-truth highlight
+//! reconstruction (`clipcheck`), timings (`bench`) and GPU parity
+//! (`parity`).
 
 use crate::imgio;
 use crate::Args;
@@ -614,6 +615,147 @@ pub fn bench(a: &Args) -> Result<()> {
         );
     }
     Ok(())
+}
+
+/// Known-truth highlight check: an unclipped file is pushed by whole stops,
+/// clipped where the sensor would, reconstructed, and scored against the
+/// same push without the clip. Scores cover the clipped pixels only, with
+/// the push taken back out, as a Highlights slider would show them.
+pub fn clipcheck(a: &Args) -> Result<()> {
+    let [input] = a.positional.as_slice() else {
+        bail!("clipcheck FILE --out DIR [--push 1,2,3]");
+    };
+    let out_dir = PathBuf::from(a.value("out").context("--out is required")?);
+    std::fs::create_dir_all(&out_dir)?;
+    let options = crate::options_from(a)?;
+    let pushes = a
+        .value("push")
+        .unwrap_or("0.5,1,1.5,2,3")
+        .split(',')
+        .map(|v| v.trim().parse::<f32>().context("--push takes stops"))
+        .collect::<Result<Vec<_>>>()?;
+    let bytes = std::fs::read(input)?;
+    let mut raw = hb_engine::raw::load(&bytes)?;
+    let share = hb_engine::highlights::clipped_share(&raw);
+    if share > 1e-5 {
+        bail!("{:.4}% of {input} is clipped already; the truth must be whole", share * 100.0);
+    }
+    let original = raw.mosaic.clone();
+    let cam_to_xyz = hb_engine::convert::scoring_matrix_balanced(&raw);
+    let to_srgb = cam_to_xyz_to_srgb(&cam_to_xyz);
+    let [l, t, w, h] = raw.visible;
+
+    let develop = |raw: &hb_engine::raw::RawImage| -> RgbImage {
+        let noise = hb_engine::noise::estimate(&raw.mosaic_view(), raw.visible, raw.clip);
+        let balanced = hb_engine::raw::balance(raw);
+        let m = Mosaic {
+            data: &balanced,
+            width: raw.width,
+            height: raw.height,
+            cfa: raw.cfa,
+        };
+        let mut img = demosaic::run(options.algo, &m, &noise);
+        falsecolor::suppress(&mut img, &noise, options.suppress);
+        img
+    };
+    raw.mosaic = original.clone();
+    let truth = develop(&raw);
+    save_small(&truth, raw.visible, &to_srgb, 1.0, &out_dir.join("truth.png"))?;
+
+    let mut report = String::from(
+        "| push EV | clipped (some / all channels) | method | ΔE00 mean | ΔE00 p95 | ΔE00 max | green error mean |\n|---|---|---|---|---|---|---|\n",
+    );
+    for ev in pushes {
+        let gain = 2f32.powf(ev);
+        for (i, v) in raw.mosaic.iter_mut().enumerate() {
+            let c = raw.cfa.channel4(i % raw.width, i / raw.width);
+            *v = (original[i] * gain).min(raw.clip[c]);
+        }
+        let clipped = develop(&raw);
+        let mask = hb_engine::highlights::clip_mask(&raw);
+        let mut rebuilt = RgbImage::new(raw.width, raw.height);
+        rebuilt.data.copy_from_slice(&clipped.data);
+        hb_engine::highlights::run(&raw, &mut rebuilt, options.neutral_pull);
+        for (name, img) in [("none", &clipped), ("rebuilt", &rebuilt)] {
+            let mut des = Vec::new();
+            let mut green = 0f64;
+            let (mut some, mut all) = (0usize, 0usize);
+            for y in t..t + h {
+                for x in l..l + w {
+                    let bits = mask[y * raw.width + x];
+                    if bits == 0 {
+                        continue;
+                    }
+                    some += 1;
+                    all += (bits == 7) as usize;
+                    let p = img.at(x, y).map(|v| (v / gain) as f64);
+                    let q = truth.at(x, y).map(|v| v as f64);
+                    let lab = |p: &[f64; 3]| {
+                        hb_color::space::xyz_to_lab(
+                            &hb_color::mat3::mul_vec(&cam_to_xyz, p),
+                            &hb_color::space::WP_D65,
+                        )
+                    };
+                    des.push(hb_color::de::ciede2000(&lab(&p), &lab(&q)));
+                    // Green against red and blue: negative reads magenta.
+                    let tint = |p: &[f64; 3]| 2.0 * p[1] / (p[0] + p[2]).max(1e-6);
+                    green += tint(&p) / tint(&q).max(1e-6) - 1.0;
+                }
+            }
+            if des.is_empty() {
+                continue;
+            }
+            des.sort_by(f64::total_cmp);
+            let n = des.len();
+            let area = (w * h) as f64 / 100.0;
+            report += &format!(
+                "| +{ev} | {:.2}% / {:.2}% | {name} | {:.2} | {:.2} | {:.2} | {:+.1}% |\n",
+                some as f64 / area,
+                all as f64 / area,
+                des.iter().sum::<f64>() / n as f64,
+                des[(n as f64 * 0.95) as usize],
+                des[n - 1],
+                green / n as f64 * 100.0,
+            );
+            save_small(
+                img,
+                raw.visible,
+                &to_srgb,
+                1.0 / gain as f64,
+                &out_dir.join(format!("push{ev}-{name}.png")),
+            )?;
+        }
+    }
+    println!("{report}");
+    std::fs::write(out_dir.join("clipcheck.md"), report)?;
+    Ok(())
+}
+
+/// The visible area as a small PNG, every eighth pixel box-averaged.
+fn save_small(
+    img: &RgbImage,
+    [l, t, w, h]: [usize; 4],
+    m: &hb_color::mat3::Mat3,
+    exposure: f64,
+    path: &Path,
+) -> Result<()> {
+    const N: usize = 8;
+    let mut small = RgbImage::new(w / N, h / N);
+    for y in 0..h / N {
+        for x in 0..w / N {
+            let mut acc = [0f32; 3];
+            for dy in 0..N {
+                for dx in 0..N {
+                    let p = img.at(l + x * N + dx, t + y * N + dy);
+                    for c in 0..3 {
+                        acc[c] += p[c] / (N * N) as f32;
+                    }
+                }
+            }
+            small.data[y * (w / N) + x] = acc;
+        }
+    }
+    imgio::save_crop_png(&small, m, exposure, [0, 0, w / N, h / N], path)
 }
 
 /// GPU against CPU on the real file: the ported pipeline must match.

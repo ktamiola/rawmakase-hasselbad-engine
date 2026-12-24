@@ -47,7 +47,8 @@ converts the 51 MP frame in 0.77 s on an M2 Max.
 - `crates/hb-engine` — the pipeline: decode adapter, calibration,
   demosaics, suppression, highlights, shading, DNG writer, GPU port.
 - `crates/hb-cli` — `hb`: `convert`, `inspect`, and the evaluation harness
-  (`truth`, `synth`, `appcheck`, `parity`, `bench`, `flatfield`).
+  (`truth`, `synth`, `appcheck`, `clipcheck`, `parity`, `bench`,
+  `flatfield`).
 - `extension/` — the RAWmakase extension (stage 1).
 - `upstream/` *(untracked)* — the RAWmakase fork checkout carrying the
   stage-2 branch.
@@ -56,7 +57,7 @@ converts the 51 MP frame in 0.77 s on an M2 Max.
 ## Quick start
 
 ```sh
-cargo test                       # 31 tests, incl. DNG round trips through rawmakase-raw
+cargo test                       # 34 tests, incl. DNG round trips through rawmakase-raw
 cargo build --release
 ./target/release/hb inspect eval/data/x1d.3FR
 ./target/release/hb convert eval/data/x1d.3FR --out out.dng --gpu

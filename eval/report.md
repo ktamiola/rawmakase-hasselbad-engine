@@ -104,6 +104,23 @@ column (not run here; needs the GUI).
 - The reconstruction rebuilds clipped channels from surrounding color
   (ratio pyramid): the unit test recovers a known R/G ratio of 1.6 inside a
   fully clipped-red zone within 0.25 and raises values above clip.
+- **Known truth** (`hb clipcheck eval/data/x1d2.fff --out …`): the unclipped
+  X1D II file is pushed, clipped at the sensor's ceiling, rebuilt, and
+  scored on the clipped pixels against the same push without the clip.
+  The first version copied each empty pyramid cell from its parent, took
+  color from any neighbor however dark, and overshot where all channels
+  were gone: magenta and blue rectangles in clipped skies. ΔE00 mean / p95:
+
+  | push | clipped | not rebuilt | first version | now |
+  |---|---|---|---|---|
+  | +1 EV | 3.6 % | 10.90 / 20.00 | 2.61 / 12.50 | **1.08 / 3.23** |
+  | +1.5 EV | 9.9 % | 15.45 / 24.00 | 6.49 / 21.16 | **1.86 / 5.54** |
+  | +2 EV | 18.1 % | 17.79 / 27.74 | 10.84 / 25.40 | **3.11 / 7.71** |
+  | +3 EV | 39.4 % | 22.06 / 33.85 | 18.08 / 40.00 | **5.57 / 13.17** |
+
+  One daylight scene; at +2 EV and beyond, where one channel or none is
+  left, a faint pink cast remains. The stage takes about 0.14 s on the
+  51 MP file, up from 0.06 s.
 - The DNG scheme (fp16, WhiteLevel 16, BaselineExposure +4) keeps up to 4
   stops of reconstructed headroom; the app confirms `integer clipped 0` on
   our DNGs, so **its neutral-pulling recovery never runs on them** (the

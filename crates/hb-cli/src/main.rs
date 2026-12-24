@@ -57,7 +57,7 @@ impl Args {
 
 const VALUE_FLAGS: &[&str] = &[
     "out", "algo", "algos", "look", "suppress", "noise", "app", "scale",
-    "crop", "neutral-pull", "exposure", "shading",
+    "crop", "neutral-pull", "exposure", "shading", "push",
 ];
 
 pub(crate) fn options_from(a: &Args) -> Result<Options> {
@@ -142,6 +142,7 @@ fn run(args: Vec<String>) -> Result<()> {
         "synth" => harness::synth(&a),
         "appcheck" => harness::appcheck(&a),
         "compare-tiff" => harness::compare_tiff(&a),
+        "clipcheck" => harness::clipcheck(&a),
         "bench" => harness::bench(&a),
         "parity" => harness::parity(&a),
         "flatfield" => {
@@ -189,6 +190,7 @@ fn print_help() {
   synth --out DIR                      synthetic zone-plate and slanted-edge comparison
   appcheck FILE --out DIR [--app BIN]  probe DNGs rendered through RAWmakase for side-by-side scoring
   compare-tiff A B [--crop x,y,w,h]    ΔE2000 between two 16-bit renders
+  clipcheck FILE --out DIR [--push 1,2,3]  highlight reconstruction against a known truth
   bench FILE [--gpu] [--algo A]        pipeline timings
   parity FILE                          GPU vs CPU difference
   flatfield FLAT_RAW --out map.json    fit a per-lens shading map from a flat shot
