@@ -133,24 +133,40 @@ pub struct EmbeddedProfile<'a> {
     pub baseline_offset: f64,
 }
 
-fn profile_entries(p: &CameraProfile) -> Vec<Entry> {
-    let mut out = Vec::new();
-    let m1: Vec<(i32, i32)> = p
-        .matrix1
+fn matrix_entry(tag: u16, m: &[[f64; 3]; 3]) -> Entry {
+    let v: Vec<(i32, i32)> = m
         .iter()
         .flatten()
         .map(|v| ((v * 10000.0).round() as i32, 10000))
         .collect();
-    out.push(e_srationals(50721, &m1)); // ColorMatrix1
+    e_srationals(tag, &v)
+}
+
+/// The ForwardMatrix for a calibration: white-balanced camera → XYZ (D50),
+/// built so the calibration illuminant's neutral lands exactly on D50.
+fn forward_matrix(xyz_to_cam: &[[f64; 3]; 3], illuminant: u16) -> Option<[[f64; 3]; 3]> {
+    use hb_color::{mat3, space};
+    let inv = mat3::inv(xyz_to_cam)?;
+    let white = space::illuminant_white(illuminant);
+    let neutral = mat3::mul_vec(xyz_to_cam, &white);
+    let adapt = space::bradford(&white, &space::WP_D50);
+    // FM = CAT · CM⁻¹ · diag(neutral): FM · (1,1,1) = CAT · white = D50.
+    Some(mat3::mul(&adapt, &mat3::scale_cols(&inv, &neutral)))
+}
+
+fn profile_entries(p: &CameraProfile) -> Vec<Entry> {
+    let mut out = Vec::new();
+    out.push(matrix_entry(50721, &p.matrix1)); // ColorMatrix1
     out.push(e_u16s(50778, &[p.illuminant1])); // CalibrationIlluminant1
+    if let Some(fm) = forward_matrix(&p.matrix1, p.illuminant1) {
+        out.push(matrix_entry(50964, &fm)); // ForwardMatrix1
+    }
     if let (Some(m2), Some(i2)) = (&p.matrix2, p.illuminant2) {
-        let m2: Vec<(i32, i32)> = m2
-            .iter()
-            .flatten()
-            .map(|v| ((v * 10000.0).round() as i32, 10000))
-            .collect();
-        out.push(e_srationals(50722, &m2)); // ColorMatrix2
+        out.push(matrix_entry(50722, m2)); // ColorMatrix2
         out.push(e_u16s(50779, &[i2])); // CalibrationIlluminant2
+        if let Some(fm) = forward_matrix(m2, i2) {
+            out.push(matrix_entry(50965, &fm)); // ForwardMatrix2
+        }
     }
     out.push(e_ascii(50936, &p.name)); // ProfileName
     out.push(e_u32s(50941, &[0])); // ProfileEmbedPolicy: allow copying

@@ -190,7 +190,7 @@ pub fn inspect(path: PathBuf) -> Result<()> {
     let [l, t, w, h] = raw.visible;
     let mut over = [[0u64; 3]; 4]; // per channel: count ≥ 0.99, ≥ 0.999, == max
     let mut maxv = [0f32; 4];
-    let mut probe = |f: &mut dyn FnMut(usize, f32)| {
+    let probe = |f: &mut dyn FnMut(usize, f32)| {
         for y in (t..t + h - 1).step_by(6) {
             for x in (l..l + w - 1).step_by(6) {
                 for (dx, dy) in [(0, 0), (1, 0), (0, 1), (1, 1)] {

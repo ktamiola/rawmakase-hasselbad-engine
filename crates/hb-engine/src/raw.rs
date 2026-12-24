@@ -248,11 +248,23 @@ pub fn fix_hot_pixels(raw: &mut RawImage, sigma: &crate::noise::NoiseModel) -> u
                 ];
                 nb.sort_by(f32::total_cmp);
                 let med = 0.5 * (nb[3] + nb[4]);
-                let max = nb[7];
+                let max_same = nb[7];
                 let noise = sigma.sigma(c.min(2), med.max(0.0)) as f32;
-                // Far above every same-color neighbor and far beyond noise.
-                let threshold = (max + 8.0 * noise).max(med + 12.0 * noise);
-                if v > threshold && v > max * 1.5 + 4.0 * noise {
+                // A defect is isolated in every channel: real speculars
+                // (sun glitter, point lights) bleed into the immediate
+                // neighbors through the lens and microlenses.
+                let mut max_any = f32::MIN;
+                for dy in -1isize..=1 {
+                    for dx in -1isize..=1 {
+                        if (dx, dy) != (0, 0) {
+                            max_any = max_any.max(get(xi + dx, yi + dy));
+                        }
+                    }
+                }
+                let far_above_same =
+                    v > max_same * 1.5 + 6.0 * noise && v > med + 12.0 * noise;
+                let isolated_everywhere = v > max_any * 1.6 + 6.0 * noise;
+                if far_above_same && isolated_everywhere {
                     row[x] = med;
                     n += 1;
                 }

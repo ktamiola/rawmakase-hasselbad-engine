@@ -32,6 +32,8 @@ pub struct Options {
     pub look: Look,
     /// Run the demosaic and suppression on the GPU when available.
     pub gpu: bool,
+    /// A fitted per-lens shading map to divide out before demosaicing.
+    pub shading: Option<crate::shading::Shading>,
 }
 
 impl Default for Options {
@@ -44,6 +46,7 @@ impl Default for Options {
             hot_pixels: true,
             look: Look::Reference,
             gpu: false,
+            shading: None,
         }
     }
 }
@@ -84,8 +87,10 @@ pub fn profile_for(raw: &RawImage, look: Look) -> CameraProfile {
         None => hb_color::profile::x1d_reference(),
     };
     if look == Look::Natural {
+        // The hue/sat table over the reader's default tone curve: an
+        // embedded curve would *replace* that default, so the film-curve
+        // side of the look waits for fitting against real Phocus exports.
         p.name = "HB Natural".into();
-        p.tone_curve = hb_color::look::natural_tone_curve();
         p.hsv = Some(hb_color::look::natural_hsv());
     }
     p
@@ -95,6 +100,9 @@ pub fn profile_for(raw: &RawImage, look: Look) -> CameraProfile {
 pub fn convert(bytes: &[u8], options: &Options) -> Result<Converted> {
     let t0 = std::time::Instant::now();
     let mut raw = raw::load(bytes)?;
+    if let Some(shading) = &options.shading {
+        crate::shading::apply(&mut raw, shading);
+    }
     let noise = noise::estimate(&raw.mosaic_view(), raw.visible, raw.clip);
     let hot_fixed = if options.hot_pixels {
         raw::fix_hot_pixels(&mut raw, &noise)

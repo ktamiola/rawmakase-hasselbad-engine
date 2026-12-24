@@ -57,7 +57,7 @@ impl Args {
 
 const VALUE_FLAGS: &[&str] = &[
     "out", "algo", "algos", "look", "suppress", "noise", "app", "scale",
-    "crop", "neutral-pull", "exposure",
+    "crop", "neutral-pull", "exposure", "shading",
 ];
 
 pub(crate) fn options_from(a: &Args) -> Result<Options> {
@@ -89,6 +89,13 @@ pub(crate) fn options_from(a: &Args) -> Result<Options> {
     }
     if a.flag("gpu") {
         o.gpu = true;
+    }
+    if let Some(path) = a.value("shading") {
+        let json = std::fs::read_to_string(path)?;
+        o.shading = Some(
+            hb_engine::shading::Shading::from_json(&json)
+                .with_context(|| format!("not a shading map: {path}"))?,
+        );
     }
     Ok(o)
 }
@@ -137,6 +144,29 @@ fn run(args: Vec<String>) -> Result<()> {
         "compare-tiff" => harness::compare_tiff(&a),
         "bench" => harness::bench(&a),
         "parity" => harness::parity(&a),
+        "flatfield" => {
+            let [input] = a.positional.as_slice() else {
+                bail!("flatfield FLAT_RAW --out map.json");
+            };
+            let out = PathBuf::from(a.value("out").context("--out is required")?);
+            let bytes = std::fs::read(input)?;
+            let raw = hb_engine::raw::load(&bytes)?;
+            let fit = hb_engine::shading::fit_flat(&raw)
+                .context("could not fit a shading map (is this an even, unclipped flat?)")?;
+            std::fs::write(&out, fit.to_json())?;
+            println!(
+                "fitted {} ({} {} {}): corner gains r {:.3} g {:.3} b {:.3} → {}",
+                input,
+                raw.make,
+                raw.model,
+                raw.meta.lens,
+                fit.gain(0, 1.0),
+                fit.gain(1, 1.0),
+                fit.gain(2, 1.0),
+                out.display()
+            );
+            Ok(())
+        }
         "flat-xmp" => {
             let out = PathBuf::from(a.value("out").context("--out is required")?);
             std::fs::write(&out, harness::FLAT_XMP)?;
@@ -161,6 +191,9 @@ fn print_help() {
   compare-tiff A B [--crop x,y,w,h]    ΔE2000 between two 16-bit renders
   bench FILE [--gpu] [--algo A]        pipeline timings
   parity FILE                          GPU vs CPU difference
-  flat-xmp --out flat.xmp              the neutral develop preset for app comparisons"
+  flatfield FLAT_RAW --out map.json    fit a per-lens shading map from a flat shot
+  flat-xmp --out flat.xmp              the neutral develop preset for app comparisons
+
+convert also takes --shading map.json to divide a fitted map out."
     );
 }

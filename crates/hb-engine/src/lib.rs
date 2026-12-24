@@ -17,6 +17,7 @@ pub mod highlights;
 pub mod meta;
 pub mod noise;
 pub mod raw;
+pub mod shading;
 
 /// A 2×2 Bayer pattern over absolute stored-sensor coordinates.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
