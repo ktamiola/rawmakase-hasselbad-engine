@@ -1,0 +1,206 @@
+# Hasselblad 50 MP engine — evaluation report
+
+Date: 2026-12-24. Hardware: Apple M2 Max, 64 GB. App under test: RAWmakase
+0.14.0 (installed), decoder pinned to tag `v0.14.0`. Test files: the CC0
+raw.pixls.us samples (`eval/data/`, downloaded by checksum):
+
+- `x1d.3FR` — X1D-50c, ISO 1600, 1/20 s f/4 (noisy, has clipped speculars)
+- `x1d2.fff` — X1D II 50C, ISO 100, 1/320 s f/11 (clean)
+
+Regenerate everything here with `cargo build --release` and the commands
+noted per section. Crops land in `eval/out/`.
+
+## Phase 0 findings (metadata study)
+
+`hb inspect eval/data/x1d.3FR eval/data/x1d2.fff`
+
+- **Both bodies decode** through the pinned `rawmakase-raw`; the X1D II's
+  FFF carries model `X1DM2-50c` and canonicalizes to the same X1D-50c
+  sensor family (`50-15-Coated5`). The CFV II 50C shares this sensor code
+  and container; no public sample exists, so it is expected-but-unverified.
+- **True saturation**: the plateau analysis finds every channel clipping at
+  exactly the file's WhiteLevel 65535 — no hidden headroom, no per-channel
+  gap. RAWmakase normalizes against Adobe's 96 % white (62914), so clipped
+  samples sit at 1.0418 on its scale; the engine measures the plateau per
+  file instead of assuming.
+- **Digital gain**: maker tag 0x46 is the total gain over base ISO (16.0 at
+  ISO 1600, 1.0 at ISO 100 against base-100 tag 0x45), confirming the
+  published ISO-less behavior above the analog ceiling.
+- **Per-body calibration**: tags 0xc621/0xc622 (and FFF 0x2a, with a
+  leading per-channel balance triple) hold an XYZ→camera matrix close to
+  Adobe's fleet matrix in shape (row distance 0.048) but not equal. It
+  predicts the shot's as-shot neutral **better than Adobe's matrix on both
+  files** (residual 0.030° vs 0.078°, and 0.222° vs 0.291°), so the engine
+  prefers it. This is the factory calibration Lightroom also applies.
+- **Noise**: the per-file model fits var = n0 + n1·v; slopes scale ~15×
+  between ISO 100 and ISO 1600, consistent with shot noise under 16× gain.
+- **Maker 0x42** (2048 u16 in 3FR, 1024 bytes in FFF): structured,
+  non-monotonic with zeroed runs — several sections, not a plain curve.
+  Not used; published hex-swap tests on the X2D II suggest Phocus ignores
+  it at render time. **Maker 0x19**: a 512-byte "GAIN" block, per-channel
+  gain data by its header; not needed (levels come from the DNG-style
+  tags). **Maker 0x36**: constant (0.25, 2^-15, 1.0) ×4 across files — a
+  static descriptor, no per-shot information.
+
+## Demosaic selection (Phase 1)
+
+`hb truth <file> --out …` re-mosaics a half-size ground truth built from
+the file (LMMSE + suppression, 2×2 box) and scores five algorithms over
+three noise levels; `hb synth --out …` does the same on exact synthetic
+truth (zone plate, 5° slanted edge, color gratings), which removes any
+truth-construction bias.
+
+Ranking by mean ΔE00 p95 over noise levels (lower is better):
+
+| file | 1st | 2nd | 3rd | 4th | 5th |
+|---|---|---|---|---|---|
+| X1D ISO 1600 | **lmmse 7.43** | dirsel 8.27 | rcd 9.78 | malvar 10.49 | bilinear 13.18 |
+| X1D II ISO 100 | **lmmse 5.92** | dirsel 6.82 | rcd 8.19 | malvar 8.64 | bilinear 11.39 |
+
+Synthetic (exact truth): zone plate PSNR — lmmse **55.7 dB**, rcd 36.8,
+dirsel 35.9, malvar 31.8, bilinear 27.9; gratings ΔE00 mean — lmmse 5.37 ≈
+dirsel 5.36 ≪ rcd 8.64; slanted edge — every directional method holds
+MTF50 at the measurement cap (1.0 cy/px) vs bilinear 0.44.
+
+**Winner: Zhang–Wu LMMSE** (noise-adaptive via the measured noise model),
+with the Nyquist false-color suppression stage after it. It is the
+default and the GPU port. Adaptive residual interpolation (ARI) was not
+implemented: LMMSE already led on every criterion and file, so a sixth
+method could only confirm the choice; noted as a conscious cut.
+
+## GPU parity and speed gates
+
+- `hb parity eval/data/x1d2.fff`: GPU vs CPU max |Δ| **2.4e-7** (demosaic),
+  **1.7e-6** (with suppression) — gates were 2e-3 / 5e-3. **Pass.**
+- `hb bench eval/data/x1d.3FR`: full pipeline on the 51 MP file **~0.77 s
+  GPU / ~0.86 s CPU** (decode 0.30, demosaic 0.38 GPU / 0.28 CPU,
+  suppression 0.19 CPU, highlights 0.06). The app's own `decode-dump`
+  (decode + demosaic, full and half) takes **1.59 s**. **Speed gate: pass.**
+
+## Known-truth gate against the app (the headline)
+
+`hb appcheck <file> --out …` writes a probe pair — the same re-mosaiced
+sensor data as a Bayer DNG (the app demosaics it) and the ground truth as a
+linear DNG (no demosaic) — plus our conversions, renders all of them
+through the installed RAWmakase with a flat preset (sharpening and NR
+zeroed), and scores against the truth render. Identical develop pipeline on
+both sides; only the demosaic differs.
+
+| probe | ΔE00 mean | ΔE00 p95 | PSNR |
+|---|---|---|---|
+| X1D II ISO 100 — app's demosaic | 2.054 | 7.582 | 39.48 dB |
+| X1D II ISO 100 — **engine (lmmse)** | **1.476** | **4.912** | **44.65 dB** |
+| X1D ISO 1600 — app's demosaic | 2.019 | 4.974 | 41.41 dB |
+| X1D ISO 1600 — **engine (lmmse)** | **1.868** | **4.596** | **41.86 dB** |
+
+**Known-truth gate vs RAWmakase: pass on both files.** The same probe DNGs
+work in Lightroom: import `probe-mosaic.dng`, `probe-truth.dng` and
+`probe-ours-lmmse.dng`, zero sharpening/NR, export 16-bit TIFFs and run
+`hb compare-tiff` — that is the documented manual step for the Lightroom
+column (not run here; needs the GUI).
+
+## Highlights
+
+- The reconstruction rebuilds clipped channels from surrounding color
+  (ratio pyramid): the unit test recovers a known R/G ratio of 1.6 inside a
+  fully clipped-red zone within 0.25 and raises values above clip.
+- The DNG scheme (fp16, WhiteLevel 16, BaselineExposure +4) keeps up to 4
+  stops of reconstructed headroom; the app confirms `integer clipped 0` on
+  our DNGs, so **its neutral-pulling recovery never runs on them** (the
+  early test the plan asked for).
+- The bracket-based hue-error gate against competitors needs your bracketed
+  shots: **pending user data**.
+
+## Color (Phase 2)
+
+- **Reference** profile: the camera's embedded per-body matrix (with the
+  FFF channel-balance triple folded in), ForwardMatrix included — required
+  by the app's embedded-profile reader (verified live: profiles only took
+  effect once FM1 was present).
+- **Natural** look: a subtle hue/sat table over the reader's default curve
+  (an embedded curve would *replace* the default, which measured ΔE 8.4 —
+  wrong for a subtle look). As shipped: ΔE00 mean 0.66 / p95 1.55 / max
+  1.78 against Reference, exposure-invariant by construction (no value
+  axis), and gated by the banding test (entry jumps ≤ 4° hue / 0.10 sat;
+  rendered kink ≤ 1.5 8-bit steps over the identity's encoding curvature).
+- **Shading**: `hb flatfield` fits per-channel radial gain from a flat
+  shot; the synthetic test recovers known vignetting plus a magenta edge
+  cast within 1 % and flattens the field within 2 %. `convert --shading`
+  applies it. **Real per-lens maps: pending your flat-field shots.**
+- **Chart accuracy gate** (vs Lightroom/Phocus/C1 workaround under three
+  illuminants): the fitting machinery (least squares + Nelder–Mead on
+  ΔE00, cross-validation, exposure-invariance check) is in `hb-color::fit`
+  with synthetic validation; **the measurement needs your chart shots**.
+
+## Stage 1 extension (Phase 3)
+
+`dev.tamiola.hasselblad-engine 0.1.0`, installed and enabled in the real
+RAWmakase 0.14.0. One command (*Convert with Hasselblad Engine*, selection,
+queued on a worker so the 30 s request deadline never binds), one photo
+source (*Converted DNGs*, reports each finished batch into its live scope),
+settings for profile/GPU/output folder, atomic writes, skip-existing,
+per-file failure notifications. MockHost tests cover queue → convert →
+report and refusals. Build the package with:
+
+```
+cargo build --release -p hb-rawmakase-ext
+cd extension && cargo rawmakase package --program ../target/release/hb-engine-ext
+rawmakase extensions install --yes target/rmext/dev.tamiola.hasselblad-engine-0.1.0-macos-aarch64.rmext
+```
+
+In the app: enable the extension, turn the *Converted DNGs* source on for
+your catalog, select 3FR/FFF photos, run the command (Preferences >
+Shortcuts can bind it, or the Run button on the extension's page).
+
+## Stage 2 hook (Phase 4)
+
+Draft PR [pch/rawmakase#1743](https://github.com/pch/rawmakase/pull/1743)
+(RFC) defines extension API 7: the `[[raw-converter]]` manifest table,
+`raw.open` / `raw.strip` with a written shm buffer of linear camera RGB,
+the `recovered` flag that disables the app's own highlight recovery, SDK
+handler + MockHost coverage, regenerated schema, docs. Checked with the
+three extension crates' suites (64 + 39 + 84 tests), a clean full-workspace
+`cargo check --all-targets`, fmt and clippy; MSRV/Windows/GPU lanes are
+CI's. The decode-side wiring (riding the existing `Demosaic` selector seam
+with AI-Denoise-style cache identity and fallback) is the RFC question —
+by design, per upstream's CONTRIBUTING for large changes.
+
+## Phase 5: neural mode — evaluated, not shipped
+
+`pixl-demosaic-v1` (Apache-2.0) downloaded and digest-verified
+(`c31ca11b…`); onnxruntime environment built (Python 3.12 via uv; 3.15 has
+no wheels). The model takes `[1, 4, H, W]` float with metadata declaring a
+proprietary log mosaic encoding (`gain 64, peak 8`) and a noise *map*
+input, with plane order and map slot undocumented. A guessed layout would
+make an unfair comparison in either direction, so the gate "ships only if
+it beats the classical path" cannot be met today. Revisit when the layout
+is documented, or train our own on your shots (the plan's trial-run
+estimate stands open).
+
+## Gate scoreboard
+
+| gate | status |
+|---|---|
+| Known-truth vs RAWmakase's demosaic, through the app's own renderer | **Pass** (both files) |
+| Known-truth vs Lightroom | Probe DNGs ready; manual LR export documented above |
+| Detail (MTF50 ≥ best competitor on exact synthetic edge) | **Pass** (at cap, ties directional methods, beats bilinear) |
+| False color on fine patterns | **Pass** (lmmse+suppression best of five on zone plate/gratings) |
+| GPU = CPU parity | **Pass** (≤ 2.4e-7) |
+| Speed ≤ app's full-size decode | **Pass** (0.77 s vs 1.59 s, 51 MP) |
+| Highlight reconstruction not neutralized by the app | **Pass** (0 clipped samples seen) |
+| Highlight hue vs competitors on brackets | Pending your bracketed shots |
+| Color accuracy (ΔE00 vs LR/Phocus/C1) under 3 illuminants | Pending your chart shots |
+| Color stability −3…+1 EV, no banding | **Pass** in synthetic gates (matrix + exposure-invariant table; banding gate in tests); chart confirmation pending |
+| Natural wins a blind A/B on ≥ 30 of your photos | Pending your photos |
+| Noise (texture at equal noise, ISO 100–25 600) | Partial: known-truth noise ladder passes vs the app; full-range needs your ISO series |
+
+## What I still need from you
+
+1. RAW files from your bodies across ISOs and lenses.
+2. Color-chart shots (ColorChecker SG best) in daylight, tungsten, LED.
+3. Flat fields per lens at 3–4 apertures (`hb flatfield` fits them).
+4. Dark frames and bracketed high-contrast scenes.
+5. Phocus installed (free) for reference exports; optionally a Capture One
+   trial for the labeled "unofficial workaround" column.
+6. Lightroom renders of the probe DNGs in `eval/out/appcheck-*` (steps
+   above) for the Lightroom columns.
