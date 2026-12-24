@@ -22,10 +22,24 @@ fn main() -> std::io::Result<()> {
         });
         let data_dir =
             value("--data-dir").unwrap_or_else(hb_rawmakase_ext::appctl::default_data_dir);
+        // Development-only switches, for screenshots of known states;
+        // the extension itself never passes them.
+        let dev = hb_rawmakase_ext::window::Dev {
+            shot: value("--shot"),
+            select: value("--select").map(|p| p.to_string_lossy().to_string()),
+            filter: value("--filter").and_then(|p| p.to_string_lossy().parse().ok()),
+            wipe: value("--wipe").and_then(|p| p.to_string_lossy().parse().ok()),
+            size: value("--size").and_then(|p| {
+                let s = p.to_string_lossy();
+                let (w, h) = s.split_once('x')?;
+                Some([w.parse().ok()?, h.parse().ok()?])
+            }),
+        };
         if let Err(e) = hb_rawmakase_ext::window::run(hb_rawmakase_ext::window::Options {
             assets,
             app_bin,
             data_dir,
+            dev,
         }) {
             eprintln!("film window: {e}");
             std::process::exit(1);

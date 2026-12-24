@@ -69,15 +69,22 @@ neutral film is exactly the identity look).
 [spektrafilm]: https://github.com/andreavolpato/spektrafilm
 
 The **Film Magazine** window (the extension's *Film Magazine* command, or
-`hb-engine-ext --film-window`) lists the films with tiles of the open
-photo, shows each film's datasheet facts and tone response, and loads one
-onto the open photo as one undo step. It talks to the app over the local
-control socket, so **Preferences > General > Scripting > Allow local
-scripts and applications** must be on, and the app must restart once after
-the films are installed (the window walks you through both). Loading a
-film is an ordinary preset: everything stays editable, the Profile
-`Amount` slider scales the look, and the **No Film** preset takes it off
-again (measured pixel-identical to the base rendering).
+`hb-engine-ext --film-window`) is laid out like a darkroom: your photo
+large on a neutral stage (sharpened to 2048 px on demand; a divider wipes
+to the rendering without film, holding Space shows it whole), a filmstrip
+of every film along the bottom in the style of a developed strip of 120,
+and an inspector with the film's character, datasheet facts and tone
+response — drawn in the film's own accent, morphing from film to film,
+and marking the tone under the pointer as scene stops. Left and Right
+change film, Enter (or the Load button, or a double-click on a frame)
+loads one onto the open photo as one undo step. The window talks to the
+app over the local control socket, so **Preferences > General >
+Scripting > Allow local scripts and applications** must be on, and the
+app must restart once after the films are installed (the window walks
+you through both). Loading a film is an ordinary preset: everything
+stays editable, the Profile `Amount` slider scales the look, and the
+**No Film** preset takes it off again (measured pixel-identical to the
+base rendering).
 
 ```sh
 ./tools/film-bake/setup.sh                   # once: pinned spektrafilm env
