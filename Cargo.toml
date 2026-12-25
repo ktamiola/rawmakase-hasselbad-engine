@@ -3,7 +3,9 @@ resolver = "2"
 members = ["crates/hb-color", "crates/hb-engine", "crates/hb-film", "crates/hb-cli", "extension"]
 
 [workspace.package]
-version = "0.1.0"
+# The version RAWmakase shows and converted DNGs carry: keep the one in
+# extension/rawmakase-extension.toml the same (a test checks).
+version = "0.4.2"
 edition = "2021"
 rust-version = "1.98"
 license = "MIT"

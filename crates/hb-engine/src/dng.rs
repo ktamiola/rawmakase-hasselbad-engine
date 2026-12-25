@@ -12,8 +12,8 @@
 //! Both are verified by round-tripping through `rawmakase-raw`'s own DNG
 //! reader in this module's tests.
 
+use crate::meta::{RawEntry, SOFTWARE, SourceTags};
 use crate::RgbImage;
-use crate::meta::{RawEntry, SourceTags};
 use half::f16;
 use hb_color::profile::CameraProfile;
 use rayon::prelude::*;
@@ -34,7 +34,8 @@ const T_FLOAT: u16 = 11;
 
 const MAKER_NOTE: u16 = 37500;
 const EXIF_VERSION: &[u8; 4] = b"0230";
-const ENGINE: &str = "hb-engine 0.1";
+/// CameraFirmware, from EXIF 3.0.
+const CAMERA_FIRMWARE: u16 = 42041;
 
 struct Entry {
     tag: u16,
@@ -448,7 +449,7 @@ fn exif_date(date: &mut [u8]) {
 
 fn common_ifd0(shot: &ShotInfo, thumb: &(Vec<u8>, usize, usize)) -> Vec<Entry> {
     let base = vec![
-        e_ascii(11, ENGINE), // ProcessingSoftware
+        e_ascii(11, crate::SOFTWARE), // ProcessingSoftware
         e_u32s(254, &[1]), // reduced-resolution preview
         e_u32s(256, &[thumb.1 as u32]),
         e_u32s(257, &[thumb.2 as u32]),
@@ -461,7 +462,6 @@ fn common_ifd0(shot: &ShotInfo, thumb: &(Vec<u8>, usize, usize)) -> Vec<Entry> {
         e_u16s(277, &[3]),
         e_u32s(278, &[thumb.2 as u32]),
         e_u16s(284, &[1]),
-        e_ascii(305, ENGINE),
         e_bytes(50706, T_BYTE, &[1, 4, 0, 0]), // DNGVersion
         e_bytes(50707, T_BYTE, &[1, 4, 0, 0]), // DNGBackwardVersion
         e_ascii(50708, &format!("{} {}", shot.make, shot.model)),
@@ -474,7 +474,20 @@ fn common_ifd0(shot: &ShotInfo, thumb: &(Vec<u8>, usize, usize)) -> Vec<Entry> {
             ],
         ),
     ];
-    with_source(base, &shot.source.main)
+    let mut ifd0 = with_source(base, &shot.source.main);
+    // The engine that made the file, not the camera's firmware: that is
+    // what tells an outdated conversion from a current one.
+    ifd0.retain(|e| e.tag != SOFTWARE);
+    ifd0.push(e_ascii(SOFTWARE, crate::SOFTWARE));
+    ifd0
+}
+
+/// The camera's firmware, which cameras write as the source's Software: a
+/// bare version like "v1.25.0-42". A program's name there is not one.
+fn camera_firmware(source: &SourceTags) -> Option<String> {
+    let text = source.main.iter().find(|e| e.tag == SOFTWARE)?.text();
+    let version = text.trim_start_matches(['v', 'V']);
+    version.starts_with(|c: char| c.is_ascii_digit()).then_some(text)
 }
 
 /// The EXIF directory of a `width` × `height` image: the source's own, and
@@ -498,6 +511,9 @@ fn exif_entries(shot: &ShotInfo, width: usize, height: usize) -> Vec<Entry> {
     }
     if !shot.lens.is_empty() {
         exif.push(e_ascii(42036, &shot.lens));
+    }
+    if let Some(firmware) = camera_firmware(&shot.source) {
+        exif.push(e_ascii(CAMERA_FIRMWARE, &firmware));
     }
     let mut exif = with_source(exif, &shot.source.exif);
     for e in exif.iter_mut() {
@@ -880,7 +896,9 @@ mod tests {
         let out = crate::meta::read(&bytes).expect("read back");
         assert_eq!(out.lens, "XCD 21");
         assert_eq!(out.model, "Hasselblad X1DM2-50c");
-        assert_eq!(out.software, "10.00.07.69");
+        // The engine signs the file; the firmware moves to its own tag.
+        assert_eq!(out.software, crate::SOFTWARE);
+        assert!(out.software.contains(env!("CARGO_PKG_VERSION")));
         assert_eq!((out.shutter, out.sensor_code), (1.0 / 320.0, Some(15)));
         assert_eq!(out.total_gain, Some(1.0));
 
@@ -900,6 +918,7 @@ mod tests {
         assert_eq!(get(&s.exif, 40962).int(true), Some(64));
         assert_eq!(get(&s.exif, 42034).reals(true), [21.0, 21.0, 4.0, 4.0]);
         assert_eq!(get(&s.exif, 42037).text(), "LENS-SERIAL");
+        assert_eq!(get(&s.exif, CAMERA_FIRMWARE).text(), "10.00.07.69");
         // From the shot, as the source has none.
         assert_eq!(get(&s.exif, 37386).reals(true), [45.0]);
         assert_eq!(get(&s.gps, 2).reals(true), [57.0, 42.0, 0.0]);

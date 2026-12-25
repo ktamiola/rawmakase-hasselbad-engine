@@ -410,6 +410,15 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 
+    /// The version RAWmakase shows for the extension is the one its DNGs
+    /// carry.
+    #[test]
+    fn the_manifest_has_the_engine_version() {
+        let version = concat!("version = \"", env!("CARGO_PKG_VERSION"), "\"");
+        let manifest = include_str!("../rawmakase-extension.toml");
+        assert!(manifest.lines().any(|l| l == version), "want {version}");
+    }
+
     /// A selection without inputs is refused.
     #[test]
     fn refuses_a_selection_without_raw_files() {

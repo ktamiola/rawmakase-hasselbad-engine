@@ -47,6 +47,10 @@ photo and loads one in a click. See [HB Film](#hb-film) below.
    opens in RAWmakase and Lightroom.
    The source's metadata comes along: the EXIF (lens, dates, exposure,
    serial numbers), GPS, XMP, IPTC and Hasselblad's maker note.
+   `Software` names the engine that wrote the file, e.g. "Hasselblad
+   Engine 0.4.2 (d6d4f09)": the version, and the last commit that touched
+   the engine's code ("-modified" with a hash when built from uncommitted
+   changes). The camera's firmware moves to `CameraFirmware`.
 
 ## HB Film
 

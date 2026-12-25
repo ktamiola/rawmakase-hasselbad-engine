@@ -93,7 +93,7 @@ const MAIN_TAGS: &[u16] = &[
     282,   // XResolution
     283,   // YResolution
     296,   // ResolutionUnit
-    305,   // Software: the camera's firmware
+    SOFTWARE, // the camera's firmware
     306,   // DateTime
     315,   // Artist
     316,   // HostComputer
@@ -114,6 +114,8 @@ const MAIN_TAGS: &[u16] = &[
     50827, // OriginalRawFileName
 ];
 
+/// Software. The writer names itself here and moves what the source had.
+pub const SOFTWARE: u16 = 305;
 const IPTC: u16 = 33723;
 const EXIF_IFD: u16 = 34665;
 const GPS_IFD: u16 = 34853;
@@ -334,7 +336,7 @@ pub fn read(bytes: &[u8]) -> Result<Meta> {
                 271 => meta.make = e.text(),
                 272 => meta.model = e.text(),
                 274 => meta.orientation = e.int(little).unwrap_or(1) as u16,
-                305 => meta.software = e.text(),
+                SOFTWARE => meta.software = e.text(),
                 306 => meta.date_time = e.text(),
                 330 => {
                     for v in e.ints(little) {

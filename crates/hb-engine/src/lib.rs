@@ -19,6 +19,16 @@ pub mod noise;
 pub mod raw;
 pub mod shading;
 
+/// The engine, its version and its build, as converted DNGs name it:
+/// "Hasselblad Engine 0.4.2 (d6d4f09)". `build.rs` makes the build's name.
+pub const SOFTWARE: &str = concat!(
+    "Hasselblad Engine ",
+    env!("CARGO_PKG_VERSION"),
+    " (",
+    env!("HB_ENGINE_BUILD"),
+    ")"
+);
+
 /// A 2×2 Bayer pattern over absolute stored-sensor coordinates.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct CfaPattern {
