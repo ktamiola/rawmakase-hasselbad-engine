@@ -11,7 +11,7 @@ rawmakase = ">=0.14, <0.15"
 api = 3
 authors = ["Kamil Tamiola"]
 license = "MIT"
-description = "Converts Hasselblad 3FR/FFF (X1D, X1D II, CFV II 50C) with a GPU engine into linear DNGs beside the originals, and carries a Film Magazine: 16 simulated film stocks as looks and presets, browsed on your own photo in a darkroom-style window — wipe against the bare rendering, read each film's datasheet and tone response, load one in a click."
+description = "Converts Hasselblad 3FR/FFF (X1D, X1D II, CFV II 50C) with a GPU engine into linear DNGs beside the originals, and carries a Film Magazine: 16 simulated film stocks as looks and presets, browsed on your own photo in a darkroom-style window — a 120-style filmstrip and a contact sheet, box-end badges with the makers' marks, wipe against the bare rendering or a pinned second film, rate at an EI, load at 25–100% strength with the film's grain, read each film's datasheet and tone response."
 
 [access]
 # The engine reads the selected RAWs and writes DNGs into a folder beside

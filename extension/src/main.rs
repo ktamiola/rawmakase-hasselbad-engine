@@ -24,16 +24,24 @@ fn main() -> std::io::Result<()> {
             value("--data-dir").unwrap_or_else(hb_rawmakase_ext::appctl::default_data_dir);
         // Development-only switches, for screenshots of known states;
         // the extension itself never passes them.
+        let text = |name: &str| value(name).map(|p| p.to_string_lossy().to_string());
         let dev = hb_rawmakase_ext::window::Dev {
             shot: value("--shot"),
-            select: value("--select").map(|p| p.to_string_lossy().to_string()),
-            filter: value("--filter").and_then(|p| p.to_string_lossy().parse().ok()),
-            wipe: value("--wipe").and_then(|p| p.to_string_lossy().parse().ok()),
-            size: value("--size").and_then(|p| {
-                let s = p.to_string_lossy();
+            select: text("--select"),
+            filter: text("--filter").and_then(|p| p.parse().ok()),
+            wipe: text("--wipe").and_then(|p| p.parse().ok()),
+            size: text("--size").and_then(|s| {
                 let (w, h) = s.split_once('x')?;
                 Some([w.parse().ok()?, h.parse().ok()?])
             }),
+            strength: text("--strength").and_then(|p| p.parse().ok()),
+            grain: text("--grain"),
+            view: text("--view"),
+            browse: text("--browse"),
+            compare: text("--compare"),
+            strip: text("--strip").and_then(|p| p.parse().ok()),
+            fav: text("--fav"),
+            assume_ready: args.iter().any(|a| a == "--assume-ready"),
         };
         if let Err(e) = hb_rawmakase_ext::window::run(hb_rawmakase_ext::window::Options {
             assets,

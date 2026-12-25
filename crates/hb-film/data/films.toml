@@ -83,7 +83,7 @@ resolving_power = ""
 character = "The finest-grained color negative made: vivid, saturated landscape color with narrow latitude; not the one for skin."
 source = "Kodak Alaris E-4046, January 2025"
 source_url = "https://kodakprofessional.com/sites/default/files/2025-07/e4046.pdf"
-spektra = { film = "kodak_ektar_100", print = "kodak_endura_premier" }
+spektra = { film = "kodak_ektar_100", print = "kodak_portra_endura" }
 grain_um = 8.0
 
 [[film]]
@@ -100,7 +100,7 @@ resolving_power = ""
 character = "The budget way into 120 color: warm, saturated, sunny-day color with honest consumer-film grain."
 source = "Kodak Alaris E-7022, March 2022"
 source_url = "https://kodakprofessional.com/sites/default/files/wysiwyg/E7022-1.pdf"
-spektra = { film = "kodak_gold_200", print = "kodak_endura_premier" }
+spektra = { film = "kodak_gold_200", print = "kodak_portra_endura" }
 grain_um = 14.0
 
 [[film]]

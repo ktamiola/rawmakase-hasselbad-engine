@@ -9,6 +9,16 @@ use crate::grain::GrainSettings;
 pub const GROUP: &str = "HB Film (simulated)";
 /// The identity look and preset that put a photo back to its base profile.
 pub const NO_FILM: &str = "No Film";
+/// The group the strength presets live under, kept apart so the main
+/// list stays one entry per film.
+pub const STRENGTH_GROUP: &str = "HB Film Strength";
+/// The strengths that ship as presets; 100 is the film preset itself.
+pub const STRENGTHS: [u32; 3] = [25, 50, 75];
+
+/// The name of the preset that sets `look` to `percent` strength.
+pub fn strength_preset_name(look: &str, percent: u32) -> String {
+    format!("{look} · {percent}%")
+}
 
 /// A deterministic 32-hex UUID from a name: presets need a stable unique
 /// `crs:UUID`, nothing cryptographic.
@@ -104,30 +114,71 @@ fn preset(name: &str, group: &str, body_attrs: &str, elements: &str) -> String {
     )
 }
 
+/// One preset from its parts: `look` (with its amount, 1 = 100%) and
+/// grain settings, either optional. A preset only carries the settings
+/// given, so applying a look-only preset keeps the photo's grain, and a
+/// grain-only preset keeps its look.
+pub fn preset_with(
+    name: &str,
+    group: &str,
+    look: Option<(&str, f64)>,
+    grain: Option<&GrainSettings>,
+) -> String {
+    preset(
+        name,
+        group,
+        &grain.map(grain_attrs).unwrap_or_default(),
+        &look
+            .map(|(look, amount)| look_element(look, amount))
+            .unwrap_or_default(),
+    )
+}
+
 /// The load preset: the film's look at 100% plus its 6x6 grain.
 pub fn film_preset(look_name: &str, grain: &GrainSettings) -> String {
-    preset(
-        look_name,
-        GROUP,
-        &grain_attrs(grain),
-        &look_element(look_name, 1.0),
-    )
+    preset_with(look_name, GROUP, Some((look_name, 1.0)), Some(grain))
 }
 
 /// A grain-only preset ("<Film> · Grain 35mm" / "· Grain 6x6").
 pub fn grain_preset(name: &str, grain: &GrainSettings) -> String {
-    preset(name, GROUP, &grain_attrs(grain), "")
+    preset_with(name, GROUP, None, Some(grain))
+}
+
+/// A strength preset: the look at `percent`, nothing else, so the grain
+/// chosen before stays. Applied after the film preset.
+pub fn strength_preset(look_name: &str, percent: u32) -> String {
+    preset_with(
+        &strength_preset_name(look_name, percent),
+        STRENGTH_GROUP,
+        Some((look_name, percent as f64 / 100.0)),
+        None,
+    )
 }
 
 /// The unload preset: the identity look (renders exactly as the base
 /// profile) and grain off.
 pub fn unload_preset() -> String {
-    preset(
-        NO_FILM,
-        GROUP,
-        &grain_attrs(&crate::grain::OFF),
-        &look_element(NO_FILM, 1.0),
-    )
+    preset_with(NO_FILM, GROUP, Some((NO_FILM, 1.0)), Some(&crate::grain::OFF))
+}
+
+/// Splits a strength preset's name: `("Portra 400 · 50%")` gives
+/// `("Portra 400", Some(50))`; any other name comes back whole.
+pub fn split_strength(name: &str) -> (&str, Option<u32>) {
+    if let Some((base, rest)) = name.rsplit_once(" · ") {
+        if let Some(pct) = rest.strip_suffix('%').and_then(|p| p.parse().ok()) {
+            return (base, Some(pct));
+        }
+    }
+    (name, None)
+}
+
+/// Splits a grain preset's name: `("Portra 400 · Grain 35mm")` gives
+/// `("Portra 400", Some("35mm"))`; any other name comes back whole.
+pub fn split_grain(name: &str) -> (&str, Option<&str>) {
+    match name.rsplit_once(" · Grain ") {
+        Some((base, format)) => (base, Some(format)),
+        None => (name, None),
+    }
 }
 
 /// Removes the look XMPs a previous install left in the profile library,
@@ -155,6 +206,53 @@ pub fn remove_installed_looks(data_dir: &std::path::Path, group: &str) -> std::i
         }
     }
     Ok(removed)
+}
+
+/// A fingerprint of the baked assets, from their manifest.
+pub fn assets_fingerprint(assets: &std::path::Path) -> String {
+    std::fs::read(assets.join("manifest.json"))
+        .map(|b| uuid32(&String::from_utf8_lossy(&b)))
+        .unwrap_or_default()
+}
+
+/// What was installed last, and which run of the app it was installed
+/// under: the app reads looks and presets only when it starts.
+#[derive(Clone, Debug, Default, PartialEq, serde::Serialize, serde::Deserialize)]
+pub struct Installed {
+    pub assets: String,
+    /// The app's process at install time, from its `control.json`.
+    #[serde(default)]
+    pub app_pid: Option<u64>,
+}
+
+impl Installed {
+    fn path(data_dir: &std::path::Path) -> std::path::PathBuf {
+        data_dir.join("extension-data/dev.tamiola.hasselblad-engine/films-installed.json")
+    }
+
+    /// The last install's record; `None` for installs from before 0.3.1.
+    pub fn read(data_dir: &std::path::Path) -> Option<Self> {
+        serde_json::from_slice(&std::fs::read(Self::path(data_dir)).ok()?).ok()
+    }
+
+    /// Records an install of `assets` into `data_dir`.
+    pub fn record(data_dir: &std::path::Path, assets: &std::path::Path) -> std::io::Result<()> {
+        let path = Self::path(data_dir);
+        if let Some(dir) = path.parent() {
+            std::fs::create_dir_all(dir)?;
+        }
+        let record = Self {
+            assets: assets_fingerprint(assets),
+            app_pid: app_pid(data_dir),
+        };
+        std::fs::write(path, serde_json::to_vec(&record)?)
+    }
+}
+
+/// The running app's process id, as its `control.json` gives it.
+pub fn app_pid(data_dir: &std::path::Path) -> Option<u64> {
+    let text = std::fs::read(data_dir.join("control.json")).ok()?;
+    serde_json::from_slice::<serde_json::Value>(&text).ok()?["pid"].as_u64()
 }
 
 /// The measurement XMP for the checks: every tone control explicitly flat
@@ -218,5 +316,55 @@ mod tests {
         let u = unload_preset();
         assert!(u.contains("crs:GrainAmount=\"0\""));
         assert!(u.contains("crs:Name=\"No Film\""));
+    }
+
+    /// A strength preset carries the look at its amount and nothing
+    /// else — applying it after a grain choice must keep that grain.
+    #[test]
+    fn strength_presets_carry_only_the_look_amount() {
+        let p = strength_preset("Portra 400", 50);
+        // The preset is named with the percent; the look it applies is
+        // the film's own, at the reduced amount.
+        assert!(p.contains(">Portra 400 · 50%<"), "{p}");
+        assert!(p.contains("crs:Name=\"Portra 400\""), "{p}");
+        assert!(p.contains("crs:Amount=\"0.5\""), "{p}");
+        assert!(p.contains(&format!(">{STRENGTH_GROUP}<")), "{p}");
+        assert!(!p.contains("crs:GrainAmount"), "{p}");
+        // A grain preset, conversely, carries no look.
+        let g = grain_preset(
+            "Portra 400 · Grain 35mm",
+            &GrainSettings {
+                amount: 20.0,
+                size: 40.0,
+                roughness: 50.0,
+            },
+        );
+        assert!(!g.contains("<crs:Look>"), "{g}");
+    }
+
+    /// The names round-trip through the splitters the window uses to
+    /// recognize what the app says was last applied.
+    #[test]
+    fn preset_names_split_back_into_their_parts() {
+        assert_eq!(
+            split_strength(&strength_preset_name("Portra 400", 25)),
+            ("Portra 400", Some(25))
+        );
+        assert_eq!(split_strength("Portra 400"), ("Portra 400", None));
+        assert_eq!(split_strength("Tri-X 400 +Red"), ("Tri-X 400 +Red", None));
+        assert_eq!(
+            split_strength("Portra 400 · Grain 35mm"),
+            ("Portra 400 · Grain 35mm", None)
+        );
+        assert_eq!(
+            split_grain("Portra 400 · Grain 35mm"),
+            ("Portra 400", Some("35mm"))
+        );
+        assert_eq!(
+            split_grain("Delta 100 · Grain 6x6"),
+            ("Delta 100", Some("6x6"))
+        );
+        assert_eq!(split_grain("Grain Off"), ("Grain Off", None));
+        assert_eq!(split_grain("Portra 400 · 50%"), ("Portra 400 · 50%", None));
     }
 }

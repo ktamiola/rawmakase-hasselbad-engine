@@ -17,11 +17,14 @@ path = "src/main.rs"
 hb-engine.workspace = true
 hb-film.workspace = true
 rawmakase-extension = { git = "https://github.com/pch/rawmakase", tag = "v0.14.0" }
+serde.workspace = true
 serde_json.workspace = true
 anyhow.workspace = true
 # The Film Magazine window.
 eframe = "0.36.2"
 image.workspace = true
+# Rasterizes the maker logos (path-only SVGs; no text or raster features).
+resvg = { version = "0.45", default-features = false }
 
 [dev-dependencies]
 hb-color.workspace = true

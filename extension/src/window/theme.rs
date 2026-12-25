@@ -21,15 +21,56 @@ pub(crate) mod tone {
     pub const SLOT_EMPTY_TEXT: Color32 = Color32::from_rgb(228, 142, 132);
 }
 
-/// Type sizes, as the app names them; `DISPLAY` is this window's own,
-/// for the film's name in the inspector.
+/// Type sizes, as the app names them.
 pub(crate) mod text {
     pub const MICRO: f32 = 10.0;
     pub const SMALL: f32 = 11.0;
     pub const LABEL: f32 = 12.0;
     pub const BODY: f32 = 13.0;
     pub const TITLE: f32 = 16.0;
-    pub const DISPLAY: f32 = 22.0;
+}
+
+/// The packaging face: a condensed grotesk for the film badges and the
+/// larger film names, bundled with the window (Barlow Semi Condensed,
+/// SIL OFL — see licenses/BRAND-ASSETS.md).
+pub(crate) fn condensed(size: f32) -> egui::FontId {
+    egui::FontId::new(size, egui::FontFamily::Name("hb-condensed".into()))
+}
+
+/// The bold cut of [`condensed`].
+pub(crate) fn condensed_bold(size: f32) -> egui::FontId {
+    egui::FontId::new(size, egui::FontFamily::Name("hb-condensed-bold".into()))
+}
+
+/// Registers the bundled faces beside egui's defaults; the default
+/// proportional face stays the body text's.
+pub(crate) fn install_fonts(ctx: &egui::Context) {
+    let mut fonts = egui::FontDefinitions::default();
+    fonts.font_data.insert(
+        "hb-condensed".into(),
+        std::sync::Arc::new(egui::FontData::from_static(include_bytes!(
+            "fonts/BarlowSemiCondensed-Medium.ttf"
+        ))),
+    );
+    fonts.font_data.insert(
+        "hb-condensed-bold".into(),
+        std::sync::Arc::new(egui::FontData::from_static(include_bytes!(
+            "fonts/BarlowSemiCondensed-Bold.ttf"
+        ))),
+    );
+    let fallback = fonts
+        .families
+        .get(&egui::FontFamily::Proportional)
+        .cloned()
+        .unwrap_or_default();
+    for name in ["hb-condensed", "hb-condensed-bold"] {
+        let mut family = vec![name.to_string()];
+        family.extend(fallback.iter().cloned());
+        fonts
+            .families
+            .insert(egui::FontFamily::Name(name.into()), family);
+    }
+    ctx.set_fonts(fonts);
 }
 
 /// Each film's accent: our own reading of the stock's character — the
@@ -58,16 +99,6 @@ pub(crate) fn accent(film_id: &str) -> Color32 {
         // own accent rather than none.
         _ => tone::ACCENT,
     }
-}
-
-/// The accent a step lighter, for hover strokes.
-pub(crate) fn accent_hover(film_id: &str) -> Color32 {
-    let c = accent(film_id);
-    Color32::from_rgb(
-        c.r().saturating_add(18),
-        c.g().saturating_add(18),
-        c.b().saturating_add(18),
-    )
 }
 
 /// `a` towards `b`: the slot's red-to-white animation, the curve's blend.

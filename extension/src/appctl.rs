@@ -35,6 +35,17 @@ pub struct AppState {
     pub photo: Option<(i64, PathBuf)>,
     /// The listed preset last applied to the open photo: (name, group).
     pub preset: Option<(String, String)>,
+    /// Identifies the open photo's edit: changes with every edit, and with
+    /// every run of the app (its revisions start over).
+    pub edit_key: String,
+    /// The edit is still on its way to the catalog.
+    pub saving: bool,
+    /// The photo's global Exposure, in EV — what the EI dial reads.
+    pub exposure: f64,
+    /// The edit's identity, for guarded writes: a `set` carrying these
+    /// fails with `stale_target` instead of hitting a changed edit.
+    pub generation: i64,
+    pub revision: i64,
 }
 
 pub fn default_data_dir() -> PathBuf {
@@ -144,12 +155,68 @@ impl Control {
             busy: state["busy"].as_bool().unwrap_or(false),
             photo,
             preset,
+            edit_key: hb_film::preset::uuid32(
+                &json!([
+                    state["generation"],
+                    state["revision"],
+                    state["values"],
+                    state["tone_curve"],
+                    state["masks"],
+                ])
+                .to_string(),
+            ),
+            saving: matches!(state["save_state"].as_str(), Some("pending" | "saving")),
+            exposure: state["values"]["exposure"].as_f64().unwrap_or(0.0),
+            generation: state["generation"].as_i64().unwrap_or(0),
+            revision: state["revision"].as_i64().unwrap_or(0),
         }
+    }
+
+    /// Mixes the app's run into the edit key, as [`Self::state`] does, so
+    /// a reply's state slots in beside polled ones.
+    fn pid_keyed(&self, mut state: AppState) -> AppState {
+        let pid = hb_film::preset::app_pid(&self.data_dir).unwrap_or(0);
+        state.edit_key = hb_film::preset::uuid32(&format!("{pid}|{}", state.edit_key));
+        state
+    }
+
+    /// The catalog the app has open, holding the photo's edit.
+    pub fn catalog(&self) -> PathBuf {
+        std::fs::read(self.data_dir.join("session.json"))
+            .ok()
+            .and_then(|b| serde_json::from_slice::<Value>(&b).ok())
+            .and_then(|v| v["last_path"].as_str().map(PathBuf::from))
+            .filter(|p| p.extension().is_some_and(|e| e == "rawmakase"))
+            .unwrap_or_else(|| self.data_dir.join("Photos.rawmakase"))
     }
 
     pub fn state(&self) -> Result<AppState, Unreachable> {
         let v = self.request(json!({"cmd": "state"}))?;
-        Ok(Self::parse_state(&v))
+        Ok(self.pid_keyed(Self::parse_state(&v)))
+    }
+
+    /// Sets the photo's global Exposure (the EI dial), guarded by the
+    /// edit identity read with it: a stale target fails instead of
+    /// landing on a different edit. The reply's state comes back so the
+    /// window can show the result without waiting for the next poll.
+    pub fn set_exposure(
+        &self,
+        value: f64,
+        photo_id: i64,
+        generation: i64,
+        revision: i64,
+    ) -> Result<AppState, Unreachable> {
+        let v = self.request(json!({
+            "cmd": "set",
+            "param": "exposure",
+            "value": value,
+            "target": {
+                "photo_id": photo_id,
+                "generation": generation,
+                "revision": revision,
+            },
+        }))?;
+        Ok(self.pid_keyed(Self::parse_state(&v)))
     }
 
     /// The groups the app's loaded preset list has, for the

@@ -5,13 +5,20 @@
 //! Every cube is the same sandwich: the input is corrected back to the
 //! scene ([`crate::tone::display_to_scene`], undoing the base profile's
 //! ACR3 rendering so film contrast is not stacked on the app's), the film
-//! and print are simulated on the scene, and the print's reflectance is
-//! rendered **back through the same base curve**
-//! ([`crate::tone::scene_to_display`]). The last step is what keeps
-//! brightness right: a print of mid grey lands exactly where the base
-//! rendering puts mid grey, a neutral film is exactly the identity look,
-//! and what a film changes is its relative tone and color — not the
-//! photo's exposure.
+//! and print are simulated on the scene, and the print is shown at the
+//! brightness of the base rendering.
+//!
+//! How that last step works depends on what the print already is:
+//!
+//! - **Color** prints and slides carry a full display contrast of their
+//!   own (film gamma times paper gamma). They are shown as they are,
+//!   relative to paper white, with the exposure chosen so mid grey lands
+//!   where the base puts it ([`Anchor`]). Rendering them through ACR3 as
+//!   well would apply a second contrast curve: mid grey holds, and
+//!   everything under it sinks by up to two stops.
+//! - **Black and white** prints are modelled at an overall gamma of 1.05,
+//!   so they are still scene-proportional and do go through the base
+//!   curve ([`crate::tone::scene_to_display`]).
 
 use crate::bw::BwModel;
 use crate::cube::Cube;
@@ -25,6 +32,11 @@ use std::process::Command;
 /// (0.18 · 2^2.47 ≈ 1.0): the anchoring RAWmakase's own spektrafilm recipe
 /// uses, which keeps mid grey at mid grey.
 pub const STOPS_ABOVE_MIDGRAY: f64 = 2.47;
+
+/// How far a color film's mean exposure over the working tones may sit
+/// from the base rendering, in stops ([`exposure_shift`]). Velvia, the
+/// contrastiest slide, needs about half a stop.
+pub const MAX_EXPOSURE_SHIFT: f64 = 0.6;
 
 /// Credit lines every color cube carries, as the spektrafilm profile
 /// license (CC BY-SA 4.0) requires of derivatives.
@@ -43,6 +55,53 @@ pub fn bw_credit(film: &Film) -> Vec<String> {
         format!("Modelled by hb-film from {}", film.source),
         "A datasheet-driven simulation, not measured film.".into(),
     ]
+}
+
+/// How a color film's print is brought to the base rendering's brightness.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Anchor {
+    /// Scene exposure ahead of the film, in stops.
+    pub push: f64,
+    /// The print's paper white (linear luminance), shown as display white.
+    pub white: f64,
+}
+
+impl Anchor {
+    /// The grey ramp an anchor is solved on: scene stops around mid grey,
+    /// far enough up to reach paper white.
+    pub fn ramp() -> Vec<f64> {
+        (-80..=60).map(|i| i as f64 / 10.0).collect()
+    }
+
+    /// Solves the anchor from the print luminance of each [`Self::ramp`]
+    /// step: the push at which mid grey, relative to paper white, prints
+    /// where the base rendering shows it.
+    pub fn solve(stops: &[f64], print: &[f64]) -> Result<Self> {
+        ensure!(stops.len() == print.len(), "one print value per ramp step");
+        let white = print.iter().copied().fold(0.0, f64::max);
+        ensure!(white > 0.0, "the print is black");
+        let target = crate::acr3::at(0.18) * white;
+        for i in 1..print.len() {
+            let (a, b) = (print[i - 1], print[i]);
+            if a < target && b >= target {
+                let t = (target - a) / (b - a);
+                return Ok(Self {
+                    push: stops[i - 1] + t * (stops[i] - stops[i - 1]),
+                    white,
+                });
+            }
+        }
+        bail!("the print never reaches the base rendering's mid grey")
+    }
+
+    /// A print value as display-linear light.
+    fn show(&self, print: [f64; 3]) -> [f64; 3] {
+        print.map(|v| (v / self.white).clamp(0.0, 1.0))
+    }
+}
+
+fn luminance(p: [f64; 3]) -> f64 {
+    0.2126 * p[0] + 0.7152 * p[1] + 0.0722 * p[2]
 }
 
 /// The Python side: a pinned spektrafilm in its own environment.
@@ -127,6 +186,29 @@ impl Bake {
         Ok(out)
     }
 
+    /// The anchor for a film and paper, solved on a simulated grey ramp.
+    pub fn anchor(&self, spektra: &Spektra) -> Result<Anchor> {
+        let stops = Anchor::ramp();
+        let greys: Vec<[f64; 3]> = stops.iter().map(|s| [0.18 * 2f64.powf(*s); 3]).collect();
+        let prints = self.simulate(spektra, &greys)?;
+        let lum: Vec<f64> = prints.into_iter().map(luminance).collect();
+        Anchor::solve(&stops, &lum)
+    }
+
+    /// Scene-linear sRGB values as the film's look shows them, in
+    /// display-linear sRGB.
+    pub fn render(
+        &self,
+        spektra: &Spektra,
+        anchor: &Anchor,
+        scenes: &[[f64; 3]],
+    ) -> Result<Vec<[f64; 3]>> {
+        let gain = 2f64.powf(anchor.push);
+        let pushed: Vec<[f64; 3]> = scenes.iter().map(|s| s.map(|v| v * gain)).collect();
+        let prints = self.simulate(spektra, &pushed)?;
+        Ok(prints.into_iter().map(|p| anchor.show(p)).collect())
+    }
+
     /// The spectral channel mix for a B&W film, one weight triple per
     /// filter, through the Mallett 2019 sRGB basis under D65.
     pub fn bw_weights(&self, bw: &Bw) -> Result<[[f64; 3]; 4]> {
@@ -153,8 +235,8 @@ impl Bake {
     }
 
     /// A color film's cube: every node corrected back to the scene, then
-    /// simulated.
-    pub fn color_cube(&self, film: &Film, n: usize) -> Result<Cube> {
+    /// rendered on the film at its anchor.
+    pub fn color_cube(&self, film: &Film, anchor: &Anchor, n: usize) -> Result<Cube> {
         let spektra = film.spektra.as_ref().context("a color film")?;
         let mut nodes = Vec::with_capacity(n * n * n);
         let step = 1.0 / (n - 1) as f64;
@@ -169,11 +251,10 @@ impl Bake {
                 }
             }
         }
-        let out = self.simulate(spektra, &nodes)?;
+        let out = self.render(spektra, anchor, &nodes)?;
         let mut cube = Cube::new(n, &film.look_name());
         for (i, px) in out.iter().enumerate() {
-            // The print, rendered as the app renders any photo.
-            cube.data[i] = tone::scene_to_display(*px).map(|v| v as f32);
+            cube.data[i] = px.map(|v| hb_color::space::srgb_encode(v) as f32);
         }
         cube.comments = color_credit();
         cube.comments.push(format!("Film data: {}", spektra.film));
@@ -246,6 +327,21 @@ pub fn base_response() -> Vec<[f64; 2]> {
             [stops, tone::scene_to_display([scene; 3])[1]]
         })
         .collect()
+}
+
+/// A film's exposure against the base rendering over the tones photos are
+/// made of: the mean difference in stops of display light from 3 stops
+/// under mid grey to 2 over. Mid grey alone is not enough — a second
+/// contrast curve leaves it in place and sinks everything below it.
+pub fn exposure_shift(tone: &[[f64; 2]], base: &[[f64; 2]]) -> f64 {
+    let light = |v: f64| hb_color::space::srgb_decode(v).max(1e-6);
+    let deltas: Vec<f64> = tone
+        .iter()
+        .zip(base)
+        .filter(|(t, _)| (-3.0..=2.0).contains(&t[0]))
+        .map(|(t, b)| (light(t[1]) / light(b[1])).log2())
+        .collect();
+    deltas.iter().sum::<f64>() / deltas.len().max(1) as f64
 }
 
 /// A cube's smoothness gate, the banding idea from `hb-color::look`
@@ -329,6 +425,35 @@ mod tests {
             out[1],
             display_mid[1]
         );
+    }
+
+    /// An anchored print puts mid grey where the base does and paper white
+    /// at display white.
+    #[test]
+    fn the_anchor_places_mid_grey_and_white() {
+        let stops = Anchor::ramp();
+        // A stand-in print: an S-curve topping out at 0.7.
+        let print = |s: f64| 0.7 / (1.0 + (-(s + 0.3) * 1.1).exp());
+        let lum: Vec<f64> = stops.iter().map(|s| print(*s)).collect();
+        let a = Anchor::solve(&stops, &lum).unwrap();
+        let mid = a.show([print(a.push); 3])[1];
+        assert!((mid - crate::acr3::at(0.18)).abs() < 2e-3, "{mid}");
+        assert!((a.show([a.white; 3])[1] - 1.0).abs() < 1e-9);
+    }
+
+    /// The shipped color looks keep the photo's exposure across its tones,
+    /// not only at mid grey.
+    #[test]
+    fn shipped_color_films_keep_the_exposure() {
+        let path = concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../../assets/film/manifest.json"
+        );
+        let m = crate::manifest::Manifest::load(std::path::Path::new(path)).unwrap();
+        for f in m.films.iter().filter(|f| f.kind != "bw") {
+            let mean = exposure_shift(&f.tone, &m.base_tone);
+            assert!(mean.abs() <= MAX_EXPOSURE_SHIFT, "{}: {mean:+.2}", f.id);
+        }
     }
 
     #[test]

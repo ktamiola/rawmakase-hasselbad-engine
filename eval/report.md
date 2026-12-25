@@ -197,11 +197,16 @@ Sixteen film stocks as looks and presets, with the Film Magazine window
   tones a stop darker than the base rendering (the first bake did, and
   every preset read as underexposed). Each cube therefore inverts the base
   rendering exactly (decode sRGB → linear ProPhoto → `pv2012(·, acr3⁻¹)` →
-  linear sRGB), simulates the film and print on the recovered scene, and
-  renders the print's reflectance **back through the same base curve**. A
-  print of mid grey then lands exactly where the base puts mid grey, a
-  neutral film is the identity look, and what a film changes is its
-  relative tone and color, not the exposure. Measured against the
+  linear sRGB) and simulates the film and print on the recovered scene.
+  Up to 0.3.0 every print was then rendered back through the base curve.
+  For the color films that was a second contrast curve on a print that
+  already had its own: mid grey held (which is all the gate checked) while
+  Portra 160 sat 1.7 stops under the base at −2 stops, Ektar 3.5. Since
+  0.3.1 color prints are **shown relative to paper white, exposed so mid
+  grey lands where the base puts it**; the B&W prints, modelled at overall
+  gamma 1.05, still go through the base curve. Ektar and Gold moved from
+  Endura Premier to Portra Endura paper, whose contrast suits them.
+  Measured against the
   installed app on a 111-patch probe in a camera-is-sRGB linear DNG: the
   forward model predicts the app's flat render at **mean ΔE00 0.87,
   p95 1.52, max 2.80** — the floor under every film score below.
@@ -210,9 +215,9 @@ Sixteen film stocks as looks and presets, with the Film Magazine window
   spektrafilm pinned at `3bb2c2d` (v0.3.4), negatives printed on the
   matching paper stock, slides scanned directly (`scan_film`), white
   anchored 2.47 stops over mid grey as RAWmakase's own spektrafilm recipe
-  does. Against the simulation run directly on the probe scenes (its
-  prints rendered through the same base curve), the app-rendered looks
-  measure **mean ΔE00 0.83–0.92, p95 1.78–2.31** (targets 1.5 / 4.0): the
+  does. Against the simulation run directly on the probe scenes (at the
+  same anchor), the app-rendered looks measure **mean ΔE00 0.86–0.95,
+  p95 1.73–2.30** (targets 1.5 / 4.0): the
   pipeline round trip adds nothing beyond the display-model floor.
 - **Black and white films** (Tri-X 400, HP5 Plus, FP4 Plus, T-Max 100,
   Delta 100, Acros II, each with Wratten 8/21/25 filter variants, 24 looks)
@@ -245,17 +250,18 @@ Sixteen film stocks as looks and presets, with the Film Magazine window
   out of the installed package (0.2.0, re-verified as 0.2.1 after the
   brightness fix), on an engine-converted DNG open in Develop. Both public
   samples render correctly through film presets, the X1D file through the
-  full convert-then-film chain. On the X1D II sample the first bake's
-  Portra 400 sat −0.50 of mean encoded luminance under the plain render;
-  the shipped one sits −0.17, the film's own shadow character with mid
-  grey pinned. Window states captured in `eval/out/film/shots/`.
+  full convert-then-film chain. On an edited alpine X1D frame with most of
+  its tones two stops under mid grey, Portra 160's median sits 0.53 stop
+  under the edit (0.3.0: 1.69 under the edit, and 2.81 in the window,
+  which also left the edit out). Window states captured in `eval/out/film/shots/`.
 
 | gate | status |
 |---|---|
 | Display model vs the app's flat render | **Pass** (mean 0.87 / p95 1.52) |
 | Color looks vs spektrafilm, through the app (mean ≤ 1.5, p95 ≤ 4) | **Pass** (all 10) |
 | B&W looks vs the datasheet model, through the app | **Pass** (all 24) |
-| Mid grey within ±0.15 stop of the base rendering | **Pass** (−0.12 … +0.03; B&W ≤ 0.03) |
+| Mid grey within ±0.15 stop of the base rendering | **Pass** (−0.02 … +0.03) |
+| Color films' mean exposure, −3…+2 stops, within ±0.6 stop | **Pass** (−0.18 … −0.04) |
 | Grain vs published RMS within 15% | **Pass** where published; ranked/estimated figures labelled |
 | No banding (kink ≤ 2 of 255) | **Pass** (max 0.98) |
 | Unload identity | **Pass** (ΔE00 0.001) |
@@ -264,8 +270,9 @@ Sixteen film stocks as looks and presets, with the Film Magazine window
 What passing means: the looks reproduce the simulation and the datasheet
 models through RAWmakase's real pipeline. It does **not** prove they match
 scanned film; that needs color charts shot on these stocks (the reopening
-condition upstream set in pch/rawmakase#404). Known limits: tiles show the
-photo at default development, not the current edit; a grain change after
+condition upstream set in pch/rawmakase#404). Known limits: a virtual
+copy's tiles show the master's edit; filmstrip tiles leave out grain (the
+stage has it); a grain change after
 loading is its own undo step; looks sit over the photo's base profile, so
 importing Adobe profiles later changes the base under them (the color
 films were measured over the engine's Reference base).

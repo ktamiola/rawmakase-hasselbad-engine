@@ -106,7 +106,19 @@ fn is_input(path: &std::path::Path) -> bool {
             .map(|e| e.to_ascii_lowercase())
             .as_deref(),
         Some("3fr" | "fff" | "dng")
-    )
+    ) && !is_own_output(path)
+}
+
+/// A DNG this engine wrote (`<name>-HB.dng`): already linear, so
+/// converting it again can only fail. Left out of selections quietly.
+fn is_own_output(path: &std::path::Path) -> bool {
+    path.extension()
+        .and_then(|e| e.to_str())
+        .is_some_and(|e| e.eq_ignore_ascii_case("dng"))
+        && path
+            .file_stem()
+            .and_then(|s| s.to_str())
+            .is_some_and(|s| s.to_ascii_uppercase().ends_with("-HB"))
 }
 
 fn convert_command(
@@ -133,15 +145,18 @@ fn convert_command(
     };
 
     let photos = run.target.map(|t| t.photos).unwrap_or_default();
-    let paths: Vec<PathBuf> = photos
-        .into_iter()
-        .map(|p| p.path)
-        .filter(|p| is_input(p))
-        .collect();
+    let all: Vec<PathBuf> = photos.into_iter().map(|p| p.path).collect();
+    let own_outputs = all.iter().filter(|p| is_own_output(p)).count();
+    let paths: Vec<PathBuf> = all.into_iter().filter(|p| is_input(p)).collect();
     let skipped = if paths.is_empty() {
         return Err(RemoteError::new(
             rawmakase_extension::ErrorCode::InvalidRequest,
-            "the selection has no 3FR, FFF or Bayer DNG files",
+            if own_outputs > 0 {
+                "the selection holds only DNGs this engine already converted (…-HB.dng); \
+                 select the original 3FR or FFF files instead"
+            } else {
+                "the selection has no 3FR, FFF or Bayer DNG files"
+            },
         ));
     } else {
         0
@@ -223,7 +238,8 @@ fn run_job(shared: &Arc<Shared>, job: Job) {
     if (converted, skipped, failed) == (0, 0, 0) {
         return;
     }
-    let mut summary = format!("Hasselblad Engine: {converted} converted");
+    // The app prefixes notifications with the extension's name already.
+    let mut summary = format!("{converted} converted");
     if skipped > 0 {
         summary += &format!(", {skipped} already done");
     }
@@ -417,6 +433,38 @@ mod tests {
         let version = concat!("version = \"", env!("CARGO_PKG_VERSION"), "\"");
         let manifest = include_str!("../rawmakase-extension.toml");
         assert!(manifest.lines().any(|l| l == version), "want {version}");
+    }
+
+    /// The engine never re-converts its own outputs: `-HB.dng` files
+    /// are left out of selections, and a selection of only those is
+    /// refused with a pointer back to the originals.
+    #[test]
+    fn leaves_its_own_outputs_alone() {
+        assert!(is_own_output(Path::new("/x/HB/B0001869-HB.dng")));
+        assert!(is_own_output(Path::new("/x/HB/b0001869-hb.DNG")));
+        assert!(!is_own_output(Path::new("/x/B0001869.dng")));
+        assert!(!is_own_output(Path::new("/x/B0001869-HB.3fr")));
+        assert!(!is_input(Path::new("/x/HB/B0001869-HB.dng")));
+        assert!(is_input(Path::new("/x/B0001869.3FR")));
+        let mock = MockHost::start(extension());
+        mock.hello().expect("hello");
+        let err = mock
+            .run_command(
+                "convert",
+                Some(Snapshot {
+                    token: "t".into(),
+                    photos: vec![Photo {
+                        id: 1,
+                        path: "/tmp/shot-HB.dng".into(),
+                        settings: Default::default(),
+                        error: None,
+                    }],
+                }),
+                Value::Null,
+            )
+            .unwrap_err();
+        assert_eq!(err.code, rawmakase_extension::ErrorCode::InvalidRequest);
+        assert!(err.message.contains("already converted"), "{}", err.message);
     }
 
     /// A selection without inputs is refused.

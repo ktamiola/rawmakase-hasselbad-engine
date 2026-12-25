@@ -1,14 +1,21 @@
 //! The stage: the open photo, large, in the selected film.
 //!
 //! A divider wipes to the rendering without film (drag it from the
-//! photo's left edge), holding Space shows that rendering whole, and a
-//! film change crossfades between frames. The surround stays neutral
-//! grey on purpose: a colored glow would skew how the film's own color
-//! reads. Hovering the photo reports the tone under the pointer to the
-//! inspector's curve, as scene stops recovered from the base rendering.
+//! photo's left edge) — or, with a film pinned (C), to that film, so two
+//! stocks face each other on the same photo. Holding Space shows the
+//! bare rendering whole, and a film change crossfades between frames.
+//! The surround stays neutral grey on purpose: a colored glow would skew
+//! how the film's own color reads. Hovering the photo reports the tone
+//! under the pointer to the inspector's curve, as scene stops recovered
+//! from the base rendering.
+//!
+//! Strength shows live: the sharp pass renders the exact amount through
+//! the app, and until it lands the 560 px film tile is blended over the
+//! base at the chosen strength (the same table-toward-identity reading,
+//! within a blend's accuracy).
 
 use super::theme::{text, tone};
-use super::FilmWindow;
+use super::{spec_key, spec_look, FilmWindow};
 use eframe::egui::{
     self, Align2, Color32, CursorIcon, FontId, Key, Pos2, Rect, Sense, Shape, Stroke, StrokeKind,
     TextureId, Vec2,
@@ -23,11 +30,11 @@ const CROSSFADE: f64 = 0.18;
 #[derive(Default)]
 pub(super) struct Stage {
     /// The divider: the fraction of the photo, from its left edge, that
-    /// shows the rendering without film. 0 is all film.
+    /// shows the compare side. 0 is all film.
     pub(super) wipe: f32,
-    /// The look drawn last frame; a change starts the crossfade.
+    /// The spec drawn last frame; a change starts the crossfade.
     shown: Option<String>,
-    /// The look fading out, and when its fade began.
+    /// The spec fading out, and when its fade began.
     fading: Option<(String, f64)>,
 }
 
@@ -72,21 +79,66 @@ pub(super) fn stops_for_print(curve: &[[f64; 2]], print: f64) -> Option<f64> {
     Some(curve[curve.len() - 1][0])
 }
 
-/// The sharp texture when it's there, the 560 px one until then.
-fn texture_of(
-    textures: &HashMap<String, egui::TextureHandle>,
-    look: &str,
-) -> Option<(TextureId, Vec2)> {
-    textures
-        .get(&format!("large/{look}"))
-        .or_else(|| textures.get(look))
-        .map(|t| (t.id(), t.size_vec2()))
+/// One side of the stage: the sharp texture of a spec when it's there,
+/// the 560 px look tile until then.
+#[derive(Clone, Copy)]
+struct SideTex {
+    sharp: Option<(TextureId, Vec2)>,
+    small: Option<(TextureId, Vec2)>,
+}
+
+impl SideTex {
+    fn of(textures: &HashMap<String, egui::TextureHandle>, spec: &str) -> Self {
+        let tex = |key: &str| textures.get(key).map(|t| (t.id(), t.size_vec2()));
+        Self {
+            sharp: tex(&format!("large/{spec}")),
+            small: tex(spec_look(spec)),
+        }
+    }
+    fn any(&self) -> Option<(TextureId, Vec2)> {
+        self.sharp.or(self.small)
+    }
+}
+
+/// Draws one side into `img`: the sharp render plain (its strength and
+/// grain are exact), else the look tile blended over the base at
+/// `strength`. `fade` tints the whole side for the crossfade. Returns
+/// false when there was nothing to draw.
+fn draw_side(
+    painter: &egui::Painter,
+    img: Rect,
+    uv: Rect,
+    side: SideTex,
+    base_small: Option<TextureId>,
+    strength: f32,
+    fade: f32,
+) -> bool {
+    let tint = |a: f32| Color32::WHITE.gamma_multiply(a.clamp(0.0, 1.0));
+    if let Some((id, _)) = side.sharp {
+        painter.image(id, img, uv, tint(fade));
+        return true;
+    }
+    let Some((id, _)) = side.small else {
+        return false;
+    };
+    match base_small {
+        Some(base) if strength < 1.0 => {
+            painter.image(base, img, uv, tint(fade));
+            painter.image(id, img, uv, tint(fade * strength));
+        }
+        _ => {
+            painter.image(id, img, uv, tint(fade));
+        }
+    }
+    true
 }
 
 impl FilmWindow {
     pub(super) fn stage_ui(&mut self, ui: &mut egui::Ui, manifest: &Manifest) {
         let film = self.current_film(manifest).clone();
         let look = self.current_look(manifest);
+        let spec = spec_key(&look, self.strength, self.grain);
+        let strength = self.strength as f32 / 100.0;
         let full = ui.max_rect();
         ui.allocate_rect(full, Sense::hover());
 
@@ -96,12 +148,25 @@ impl FilmWindow {
             full.min + Vec2::splat(pad),
             Pos2::new(full.max.x - pad, full.max.y - caption_h - 10.0),
         );
-        let film_tex = texture_of(&self.textures, &look);
-        let base_tex = texture_of(&self.textures, &manifest.unload_preset);
+        let film_side = SideTex::of(&self.textures, &spec);
+        let base_side = SideTex::of(&self.textures, &manifest.unload_preset);
+        let base_small = base_side.small.map(|(id, _)| id);
+        // The pinned film, when it still exists in the manifest.
+        let pinned = self.compare.clone().and_then(|c| {
+            manifest
+                .films
+                .iter()
+                .find(|f| f.id == c.film_id)
+                .map(|f| (f.clone(), spec_key(&c.look, self.strength, self.grain)))
+        });
+        let pinned_side = pinned
+            .as_ref()
+            .map(|(_, pspec)| SideTex::of(&self.textures, pspec));
 
         // The photo's frame, at the tile's aspect.
-        let aspect = film_tex
-            .or(base_tex)
+        let aspect = film_side
+            .any()
+            .or(base_side.any())
             .map(|(_, s)| s.x / s.y)
             .unwrap_or(4.0 / 3.0);
         let img_size = if photo_area.width() / photo_area.height() > aspect {
@@ -115,25 +180,32 @@ impl FilmWindow {
         // control has keyboard focus — Space is its key then).
         let space_held = !ui.ctx().egui_wants_keyboard_input()
             && ui.input(|i| i.key_down(Key::Space))
-            && base_tex.is_some();
+            && base_side.any().is_some();
 
-        // A film change starts the crossfade (only between drawable
+        // A setup change starts the crossfade (only between drawable
         // frames: fading from nothing would just flash).
         let now = ui.input(|i| i.time);
-        if self.stage.shown.as_deref() != Some(look.as_str()) {
+        if self.stage.shown.as_deref() != Some(spec.as_str()) {
             if let Some(prev) = self.stage.shown.take() {
-                if film_tex.is_some() && texture_of(&self.textures, &prev).is_some() {
+                if film_side.any().is_some()
+                    && SideTex::of(&self.textures, &prev).any().is_some()
+                {
                     self.stage.fading = Some((prev, now));
                 }
             }
-            self.stage.shown = Some(look.clone());
+            self.stage.shown = Some(spec.clone());
         }
-        let mut fade_under: Option<(TextureId, f32)> = None;
+        let mut fade_in = 1.0f32;
+        let mut fade_under: Option<(SideTex, f32)> = None;
         if let Some((prev, since)) = self.stage.fading.clone() {
             let t = ((now - since) / CROSSFADE) as f32;
-            match texture_of(&self.textures, &prev) {
-                Some((id, _)) if t < 1.0 => {
-                    fade_under = Some((id, t.max(0.0)));
+            let side = SideTex::of(&self.textures, &prev);
+            match side.any() {
+                Some(_) if t < 1.0 => {
+                    // The previous spec's strength isn't tracked; its
+                    // frame fades as it last drew (sharp or full small).
+                    fade_under = Some((side, 1.0));
+                    fade_in = t.max(0.0);
                     ui.ctx().request_repaint();
                 }
                 _ => self.stage.fading = None,
@@ -143,8 +215,13 @@ impl FilmWindow {
         // --- Draw the photo. ---
         let painter = ui.painter();
         let uv = Rect::from_min_max(Pos2::ZERO, Pos2::new(1.0, 1.0));
-        let divider_on = !space_held && film_tex.is_some() && base_tex.is_some();
-        if film_tex.is_none() && base_tex.is_none() {
+        let left_side = match (&pinned_side, space_held) {
+            (Some(side), false) if side.any().is_some() => Some(*side),
+            _ => base_side.any().map(|_| base_side),
+        };
+        let divider_on =
+            !space_held && film_side.any().is_some() && left_side.map_or(false, |s| s.any().is_some());
+        if film_side.any().is_none() && base_side.any().is_none() {
             painter.rect_filled(img, 4.0, tone::gray(20));
             let rendering = self.tiles.lock().unwrap().running;
             painter.text(
@@ -155,28 +232,28 @@ impl FilmWindow {
                 tone::gray(125),
             );
         } else if space_held {
-            if let Some((id, _)) = base_tex.or(film_tex) {
+            if let Some((id, _)) = base_side.any().or(film_side.any()) {
                 painter.image(id, img, uv, Color32::WHITE);
             }
         } else {
-            if let Some((id, _)) = fade_under {
-                painter.image(id, img, uv, Color32::WHITE);
+            if let Some((side, fade)) = fade_under {
+                draw_side(painter, img, uv, side, base_small, 1.0, fade);
             }
-            if let Some((id, _)) = film_tex {
-                let tint = match fade_under {
-                    Some((_, t)) => Color32::WHITE.gamma_multiply(t),
-                    None => Color32::WHITE,
-                };
-                painter.image(id, img, uv, tint);
-            } else if let Some((id, _)) = base_tex {
+            if !draw_side(painter, img, uv, film_side, base_small, strength, fade_in) {
                 // No film tile yet: the base stands in rather than a hole.
-                painter.image(id, img, uv, Color32::WHITE);
+                if let Some((id, _)) = base_side.any() {
+                    painter.image(id, img, uv, Color32::WHITE);
+                }
             }
             if divider_on && self.stage.wipe > 0.0 {
-                if let Some((id, _)) = base_tex {
+                if let Some(side) = left_side {
                     let div_x = img.left() + self.stage.wipe * img.width();
                     let left = Rect::from_min_max(img.min, Pos2::new(div_x, img.max.y));
-                    painter.with_clip_rect(left).image(id, img, uv, Color32::WHITE);
+                    let clipped = painter.with_clip_rect(left);
+                    // The pinned side compares at the same strength; the
+                    // bare side is always itself.
+                    let s = if pinned_side.is_some() { strength } else { 1.0 };
+                    draw_side(&clipped, img, uv, side, base_small, s, 1.0);
                 }
             }
         }
@@ -241,14 +318,18 @@ impl FilmWindow {
             }
             // What each side is, while the wipe shows both.
             if self.stage.wipe > 0.005 || dragging {
+                let left_label = match &pinned {
+                    Some((pfilm, _)) => pfilm.name.to_uppercase(),
+                    None => "WITHOUT FILM".into(),
+                };
                 if div_x - img.left() > 92.0 {
-                    chip(painter, img.min + Vec2::splat(8.0), "WITHOUT FILM");
+                    chip(painter, img.min + Vec2::splat(8.0), &left_label);
                 }
                 if img.right() - div_x > 92.0 {
                     chip_right(
                         painter,
                         Pos2::new(img.right() - 8.0, img.top() + 8.0),
-                        &film.name.to_uppercase(),
+                        &right_label(&film.name, self.strength),
                     );
                 }
             }
@@ -267,8 +348,8 @@ impl FilmWindow {
                         let u = (pos.x - img.left()) / img.width();
                         let v = (pos.y - img.top()) / img.height();
                         let print = map.sample(u, v);
-                        self.hover_stops = stops_for_print(&manifest.base_tone, print as f64)
-                            .map(|s| s as f32);
+                        self.hover_stops =
+                            stops_for_print(&manifest.base_tone, print as f64).map(|s| s as f32);
                     }
                 }
             }
@@ -282,7 +363,7 @@ impl FilmWindow {
             if space_held {
                 "WITHOUT FILM".to_string()
             } else {
-                film.name.to_uppercase()
+                right_label(&film.name, self.strength)
             },
             FontId::proportional(text::SMALL),
             tone::gray(200),
@@ -290,15 +371,26 @@ impl FilmWindow {
         let honest = painter.text(
             Pos2::new(name.right() + 8.0, cap_y),
             Align2::LEFT_CENTER,
-            "Your photo at default development, plus this film.",
+            "Your photo with its current edit, plus this film.",
             FontId::proportional(text::MICRO),
             tone::gray(125),
         );
         // The hint, in whatever length still fits beside the caption.
         let hint_font = FontId::proportional(text::MICRO);
+        let long_hint = match &pinned {
+            Some((pfilm, _)) => format!(
+                "SPACE — WITHOUT FILM · WIPE COMPARES {} · C — UNPIN",
+                pfilm.name.to_uppercase()
+            ),
+            None => {
+                "HOLD SPACE — WITHOUT FILM · DRAG FROM THE LEFT EDGE TO COMPARE · C — PIN THIS FILM"
+                    .to_string()
+            }
+        };
         for hint in [
-            "HOLD SPACE — WITHOUT FILM · DRAG FROM THE PHOTO'S LEFT EDGE TO COMPARE",
-            "SPACE — WITHOUT FILM · DRAG TO COMPARE",
+            long_hint.as_str(),
+            "SPACE — WITHOUT FILM · DRAG TO COMPARE · C — PIN",
+            "SPACE · DRAG · C",
         ] {
             let width = painter
                 .layout_no_wrap(hint.into(), hint_font.clone(), tone::gray(110))
@@ -315,6 +407,16 @@ impl FilmWindow {
                 break;
             }
         }
+    }
+}
+
+/// The stage's name for the film side: the film, with its strength when
+/// it isn't the full look.
+fn right_label(name: &str, strength: u32) -> String {
+    if strength == 100 {
+        name.to_uppercase()
+    } else {
+        format!("{} · {strength}%", name.to_uppercase())
     }
 }
 
@@ -383,5 +485,12 @@ mod tests {
         near(stops_for_print(&plateau, 0.85), 1.5);
         // Too short to mean anything.
         assert_eq!(stops_for_print(&[[0.0, 0.5]], 0.5), None);
+    }
+
+    /// The film-side caption carries the strength only when reduced.
+    #[test]
+    fn stage_labels_say_the_strength() {
+        assert_eq!(right_label("Portra 400", 100), "PORTRA 400");
+        assert_eq!(right_label("Portra 400", 50), "PORTRA 400 · 50%");
     }
 }

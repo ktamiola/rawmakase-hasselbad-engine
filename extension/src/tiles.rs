@@ -1,13 +1,12 @@
-//! Film tiles: the open photo rendered once per look through the app's own
-//! headless renderer (`rawmakase render-batch`, which decodes once and
-//! renders every job from that), cached per photo under the extension's
-//! data folder. Tiles show the photo at default development plus the film
-//! preset — the window says so.
+//! Film tiles: the open photo, with its own edit from the catalog, under
+//! each film. Cached per photo and edit under the extension's data folder.
 //!
-//! Two passes render per photo. The 560 px pass covers every look at once:
-//! the filmstrip, and the stage's instant placeholder. The 2048 px pass
-//! renders on demand — the selected look and the base rendering only —
-//! into a `large/` subfolder of the same cache folder, so pruning a
+//! Two passes render per edit. The 560 px pass covers every look at once:
+//! the app renders the edited photo without film, and each film's cube is
+//! applied to that here — the filmstrip, and the stage's instant
+//! placeholder. The 2048 px pass is the app's own render (`rawmakase
+//! render --catalog`), grain included, on demand — the selected look and
+//! the base rendering only — into a `large/` subfolder of the same cache folder, so pruning a
 //! photo's folder takes both. Decoding the JPEGs happens on a worker
 //! thread here, never on the UI thread.
 
@@ -22,6 +21,14 @@ pub enum Tile {
     Failed,
 }
 
+/// What tiles show: a photo in one state of its edit.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Source {
+    pub photo: PathBuf,
+    /// [`crate::appctl::AppState::edit_key`].
+    pub edit: String,
+}
+
 #[derive(Default)]
 pub struct Tiles {
     /// By look name (the preset's and cube's name).
@@ -31,7 +38,7 @@ pub struct Tiles {
     pub total: usize,
     pub error: Option<String>,
     /// What the current map was rendered for.
-    pub photo: Option<PathBuf>,
+    pub source: Option<Source>,
     pub generation: u64,
     /// The sharp pass: only the looks the stage asked for.
     pub large: HashMap<String, Tile>,
@@ -42,9 +49,11 @@ pub struct Tiles {
     pub large_retried: HashSet<String>,
 }
 
-/// A stable key for a photo's cache folder: path, size and mtime, plus a
-/// fingerprint of the baked assets so a rebake invalidates old tiles.
-fn cache_key(photo: &Path, fingerprint: &str) -> String {
+/// A stable key for a cache folder: the photo's path, size and mtime, its
+/// edit, and a fingerprint of the baked assets so a rebake invalidates old
+/// tiles.
+fn cache_key(source: &Source, fingerprint: &str) -> String {
+    let photo = &source.photo;
     let meta = std::fs::metadata(photo).ok();
     let len = meta.as_ref().map(|m| m.len()).unwrap_or(0);
     let mtime = meta
@@ -52,41 +61,118 @@ fn cache_key(photo: &Path, fingerprint: &str) -> String {
         .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
         .map(|d| d.as_secs())
         .unwrap_or(0);
-    hb_film::preset::uuid32(&format!("{}|{len}|{mtime}|{fingerprint}", photo.display()))[..16]
-        .to_string()
+    let id = format!(
+        "{}|{len}|{mtime}|{}|{fingerprint}",
+        photo.display(),
+        source.edit
+    );
+    hb_film::preset::uuid32(&id)[..16].to_string()
 }
 
-/// The photo's tile folder under the extension's data.
-fn cache_dir(data_dir: &Path, photo: &Path, fingerprint: &str) -> PathBuf {
-    data_dir
-        .join("extension-data/dev.tamiola.hasselblad-engine/film-tiles")
-        .join(cache_key(photo, fingerprint))
+/// Everything the renders of one photo need.
+#[derive(Clone)]
+pub struct Renderer {
+    pub app_bin: PathBuf,
+    pub data_dir: PathBuf,
+    /// The baked assets: `presets/` and `looks/<group>/`.
+    pub assets: PathBuf,
+    pub group: String,
+    /// The identity look: the photo's edit without film.
+    pub base_look: String,
+    /// The catalog holding the photo's edit.
+    pub catalog: PathBuf,
+    /// A fingerprint of the baked assets.
+    pub fingerprint: String,
 }
 
-/// Starts rendering every look's tile for `photo`; progress lands in
-/// `shared` and repaints `ctx`. Already-cached tiles are ready at once.
-#[allow(clippy::too_many_arguments)]
+impl Renderer {
+    fn cache_dir(&self, source: &Source) -> PathBuf {
+        self.data_dir
+            .join("extension-data/dev.tamiola.hasselblad-engine/film-tiles")
+            .join(cache_key(source, &self.fingerprint))
+    }
+
+    /// The shipped preset of `look`, the one its 100%-and-6x6 renders use.
+    fn shipped_xmp(&self, look: &str) -> PathBuf {
+        self.assets.join("presets").join(format!("{look}.xmp"))
+    }
+
+    /// One render by the app: the photo with its own edit from the
+    /// catalog, the preset at `xmp` on top. Written beside `out` and
+    /// moved into place, so a file that exists is complete.
+    fn render(&self, photo: &Path, xmp: &Path, edge: u32, out: &Path) -> Result<(), String> {
+        let part = out.with_extension("part.jpg");
+        let output = std::process::Command::new(&self.app_bin)
+            .arg("render")
+            .arg(photo)
+            .arg(&part)
+            .arg("--catalog")
+            .arg(&self.catalog)
+            .arg("--xmp")
+            .arg(xmp)
+            .arg("--max-edge")
+            .arg(edge.to_string())
+            .args(["--gpu", "--overwrite"])
+            .output()
+            .map_err(|e| format!("the app's renderer did not start: {e}"))?;
+        if !output.status.success() {
+            let stderr = String::from_utf8_lossy(&output.stderr);
+            let why = stderr.lines().rev().find(|l| !l.trim().is_empty());
+            return Err(format!(
+                "could not render the photo: {}",
+                why.unwrap_or("no reason given")
+            ));
+        }
+        std::fs::rename(&part, out).map_err(|e| e.to_string())
+    }
+
+    /// `look`'s cube on the already rendered `base`. A look is the last
+    /// color step the app applies, so this matches its own render (to
+    /// 0.5 of 255 on average) without developing the photo again.
+    fn apply_cube(&self, base: &image::RgbImage, look: &str, out: &Path) -> Result<(), String> {
+        let path = self
+            .assets
+            .join("looks")
+            .join(&self.group)
+            .join(format!("{look}.cube"));
+        let text = std::fs::read_to_string(&path).map_err(|e| e.to_string())?;
+        let cube = hb_film::cube::Cube::read(&text).map_err(|e| format!("{e:#}"))?;
+        let mut img = base.clone();
+        for px in img.pixels_mut() {
+            px.0 = cube
+                .sample(px.0.map(|v| v as f64 / 255.0))
+                .map(|v| (v * 255.0).round().clamp(0.0, 255.0) as u8);
+        }
+        let part = out.with_extension("part.jpg");
+        let file = std::fs::File::create(&part).map_err(|e| e.to_string())?;
+        image::codecs::jpeg::JpegEncoder::new_with_quality(std::io::BufWriter::new(file), 90)
+            .encode_image(&img)
+            .map_err(|e| e.to_string())?;
+        std::fs::rename(&part, out).map_err(|e| e.to_string())
+    }
+}
+
+/// Starts every look's 560 px tile for `source`: one render of the edited
+/// photo by the app, then each film's cube on it. Progress lands in
+/// `shared` and repaints `ctx`; cached tiles are ready at once.
 pub fn spawn(
     shared: Arc<Mutex<Tiles>>,
     ctx: eframe::egui::Context,
-    app_bin: PathBuf,
-    data_dir: PathBuf,
-    presets_dir: PathBuf,
+    renderer: Renderer,
     looks: Vec<String>,
-    photo: PathBuf,
+    source: Source,
     edge: u32,
-    fingerprint: String,
 ) {
     let generation = {
         let mut t = shared.lock().unwrap();
         t.generation += 1;
-        t.photo = Some(photo.clone());
+        t.source = Some(source.clone());
         t.running = true;
         t.error = None;
         t.total = looks.len();
         t.done = 0;
         t.map = looks.iter().map(|l| (l.clone(), Tile::Pending)).collect();
-        // A new photo starts the sharp pass over too.
+        // A new photo or edit starts the sharp pass over too.
         t.large.clear();
         t.large_retried.clear();
         t.large_running = false;
@@ -94,244 +180,190 @@ pub fn spawn(
         t.generation
     };
     std::thread::spawn(move || {
-        let cache = cache_dir(&data_dir, &photo, &fingerprint);
-        let _ = std::fs::create_dir_all(&cache);
-        prune_siblings(&cache);
-
-        // What is already there; what still needs rendering.
-        let mut jobs = Vec::new();
-        {
+        // Files one look's outcome; false once a newer pass took over.
+        let file = |look: &str, result: Result<PathBuf, String>| -> bool {
             let mut t = shared.lock().unwrap();
             if t.generation != generation {
-                return;
+                return false;
             }
-            for look in &looks {
-                let out = cache.join(format!("{look}.jpg"));
-                if out.exists() {
-                    t.map.insert(look.clone(), Tile::Ready(out));
-                    t.done += 1;
-                } else {
-                    jobs.push(serde_json::json!({
-                        "xmp": presets_dir.join(format!("{look}.xmp")),
-                        "output": out,
-                    }));
+            t.done += 1;
+            match result {
+                Ok(path) => {
+                    t.map.insert(look.to_string(), Tile::Ready(path));
+                }
+                Err(e) => {
+                    t.map.insert(look.to_string(), Tile::Failed);
+                    t.error = Some(e);
                 }
             }
-        }
-        ctx.request_repaint();
-        if jobs.is_empty() {
-            let mut t = shared.lock().unwrap();
-            if t.generation == generation {
-                t.running = false;
-            }
-            return;
-        }
-        let jobs_path = cache.join("jobs.json");
-        if std::fs::write(&jobs_path, serde_json::to_vec(&jobs).unwrap_or_default()).is_err() {
-            let mut t = shared.lock().unwrap();
-            t.running = false;
-            t.error = Some("could not write the tile job list".into());
-            return;
-        }
-        let mut child = match std::process::Command::new(&app_bin)
-            .arg("render-batch")
-            .arg(&photo)
-            .arg(&jobs_path)
-            .arg("--preview-edge")
-            .arg(edge.to_string())
-            .arg("--quality")
-            .arg("88")
-            .stdout(std::process::Stdio::null())
-            .stderr(std::process::Stdio::null())
-            .spawn()
-        {
-            Ok(c) => c,
-            Err(e) => {
-                let mut t = shared.lock().unwrap();
-                t.running = false;
-                t.error = Some(format!("render-batch did not start: {e}"));
-                return;
-            }
+            drop(t);
+            ctx.request_repaint();
+            true
         };
-        // The outputs appear one by one; pick them up as they land.
-        loop {
-            let finished = matches!(child.try_wait(), Ok(Some(_)));
-            let mut progressed = false;
-            {
-                let mut t = shared.lock().unwrap();
-                if t.generation != generation {
-                    let _ = child.kill();
-                    return;
-                }
-                for look in &looks {
-                    if t.map.get(look) == Some(&Tile::Pending) {
-                        let out = cache.join(format!("{look}.jpg"));
-                        if out.exists() {
-                            t.map.insert(look.clone(), Tile::Ready(out));
-                            t.done += 1;
-                            progressed = true;
-                        } else if finished {
-                            t.map.insert(look.clone(), Tile::Failed);
-                        }
-                    }
-                }
-                if finished {
-                    t.running = false;
-                    let failed = t.map.values().filter(|v| **v == Tile::Failed).count();
-                    if failed > 0 {
-                        t.error = Some(format!("{failed} tiles failed to render"));
-                    }
-                }
-            }
-            if progressed || finished {
-                ctx.request_repaint();
-            }
-            if finished {
+        let cache = renderer.cache_dir(&source);
+        let _ = std::fs::create_dir_all(&cache);
+        prune_siblings(&cache);
+        let tile = |look: &str| cache.join(format!("{look}.jpg"));
+
+        let base_path = tile(&renderer.base_look);
+        let base = if base_path.exists() {
+            Ok(())
+        } else {
+            renderer.render(
+                &source.photo,
+                &renderer.shipped_xmp(&renderer.base_look),
+                edge,
+                &base_path,
+            )
+        }
+        .and_then(|()| {
+            image::open(&base_path)
+                .map(|i| i.to_rgb8())
+                .map_err(|e| e.to_string())
+        });
+        if !file(
+            &renderer.base_look,
+            base.as_ref()
+                .map(|_| base_path.clone())
+                .map_err(Clone::clone),
+        ) {
+            return;
+        }
+        for look in looks.iter().filter(|l| **l != renderer.base_look) {
+            let out = tile(look);
+            let result = match &base {
+                _ if out.exists() => Ok(out),
+                Ok(img) => renderer.apply_cube(img, look, &out).map(|()| out),
+                Err(e) => Err(e.clone()),
+            };
+            if !file(look, result) {
                 return;
             }
-            std::thread::sleep(std::time::Duration::from_millis(250));
         }
+        let mut t = shared.lock().unwrap();
+        if t.generation == generation {
+            t.running = false;
+        }
+        drop(t);
+        ctx.request_repaint();
     });
 }
 
-/// Starts the sharp pass: `looks` (the selected one and the base) at
-/// `edge` pixels into the photo's `large/` cache folder. Cached files are
-/// ready at once; a newer call or a new photo orphans this one. A look
+/// One sharp render: a look at a strength with a grain choice. The
+/// `key` names the cache file and the texture (`large/{key}`); a key
+/// equal to the look means the shipped preset (100%, the film's 6x6
+/// grain) and renders through it, any other combination renders through
+/// a preset written beside the cache.
+#[derive(Clone, Debug, PartialEq)]
+pub struct LargeSpec {
+    pub key: String,
+    pub look: String,
+    /// 1 is 100%.
+    pub amount: f64,
+    pub grain: hb_film::grain::GrainSettings,
+}
+
+impl LargeSpec {
+    fn shipped(&self) -> bool {
+        self.key == self.look
+    }
+}
+
+/// Starts the sharp pass: `specs` (the selected film as set up, the
+/// compare side, and the base) at `edge` pixels, each a full render by
+/// the app, into the photo's `large/` cache folder. Cached files are
+/// ready at once; a newer call or a new photo orphans this one. A spec
 /// that fails stays [`Tile::Failed`], and the window keeps its 560 px
 /// tile — sharpness is an upgrade, never a condition.
-#[allow(clippy::too_many_arguments)]
 pub fn spawn_large(
     shared: Arc<Mutex<Tiles>>,
     ctx: eframe::egui::Context,
-    app_bin: PathBuf,
-    data_dir: PathBuf,
-    presets_dir: PathBuf,
-    looks: Vec<String>,
-    photo: PathBuf,
+    renderer: Renderer,
+    specs: Vec<LargeSpec>,
+    source: Source,
     edge: u32,
-    fingerprint: String,
 ) {
     let generation = {
         let mut t = shared.lock().unwrap();
-        // The small pass owns `photo`; a mismatch means the window is
+        // The small pass owns `source`; a mismatch means the window is
         // about to re-sync, and this call is already stale.
-        if t.photo.as_ref() != Some(&photo) {
+        if t.source.as_ref() != Some(&source) {
             return;
         }
         t.large_generation += 1;
         t.large_running = true;
-        for look in &looks {
-            if !matches!(t.large.get(look), Some(Tile::Ready(_))) {
-                t.large.insert(look.clone(), Tile::Pending);
+        for spec in &specs {
+            if !matches!(t.large.get(&spec.key), Some(Tile::Ready(_))) {
+                t.large.insert(spec.key.clone(), Tile::Pending);
             }
         }
         t.large_generation
     };
     std::thread::spawn(move || {
-        let cache = cache_dir(&data_dir, &photo, &fingerprint).join("large");
+        let cache = renderer.cache_dir(&source).join("large");
         let _ = std::fs::create_dir_all(&cache);
-        let mut jobs = Vec::new();
-        {
+        for spec in &specs {
+            let out = cache.join(format!("{}.jpg", spec.key));
+            let result = if out.exists() {
+                Ok(())
+            } else {
+                spec_xmp(&renderer, &cache, spec)
+                    .and_then(|xmp| renderer.render(&source.photo, &xmp, edge, &out))
+            };
             let mut t = shared.lock().unwrap();
             if t.large_generation != generation {
                 return;
             }
-            for look in &looks {
-                let out = cache.join(format!("{look}.jpg"));
-                if out.exists() {
-                    t.large.insert(look.clone(), Tile::Ready(out));
-                } else if t.large.get(look) == Some(&Tile::Pending) {
-                    jobs.push(serde_json::json!({
-                        "xmp": presets_dir.join(format!("{look}.xmp")),
-                        "output": out,
-                    }));
-                }
-            }
+            let tile = match result {
+                Ok(()) => Tile::Ready(out),
+                Err(_) => Tile::Failed,
+            };
+            t.large.insert(spec.key.clone(), tile);
+            drop(t);
+            ctx.request_repaint();
         }
-        ctx.request_repaint();
-        let finish = |error: bool| {
-            let mut t = shared.lock().unwrap();
-            if t.large_generation != generation {
-                return;
-            }
-            if error {
-                for look in &looks {
-                    if t.large.get(look) == Some(&Tile::Pending) {
-                        t.large.insert(look.clone(), Tile::Failed);
-                    }
-                }
-            }
+        let mut t = shared.lock().unwrap();
+        if t.large_generation == generation {
             t.large_running = false;
-        };
-        if jobs.is_empty() {
-            finish(false);
-            return;
         }
-        let jobs_path = cache.join("jobs.json");
-        if std::fs::write(&jobs_path, serde_json::to_vec(&jobs).unwrap_or_default()).is_err() {
-            finish(true);
-            return;
-        }
-        let mut child = match std::process::Command::new(&app_bin)
-            .arg("render-batch")
-            .arg(&photo)
-            .arg(&jobs_path)
-            .arg("--preview-edge")
-            .arg(edge.to_string())
-            .stdout(std::process::Stdio::null())
-            .stderr(std::process::Stdio::null())
-            .spawn()
-        {
-            Ok(c) => c,
-            Err(_) => {
-                finish(true);
-                return;
-            }
-        };
-        loop {
-            let finished = matches!(child.try_wait(), Ok(Some(_)));
-            let mut progressed = false;
-            {
-                let mut t = shared.lock().unwrap();
-                if t.large_generation != generation {
-                    let _ = child.kill();
-                    return;
-                }
-                for look in &looks {
-                    if t.large.get(look) == Some(&Tile::Pending) {
-                        let out = cache.join(format!("{look}.jpg"));
-                        if out.exists() {
-                            t.large.insert(look.clone(), Tile::Ready(out));
-                            progressed = true;
-                        } else if finished {
-                            t.large.insert(look.clone(), Tile::Failed);
-                        }
-                    }
-                }
-                if finished {
-                    t.large_running = false;
-                }
-            }
-            if progressed || finished {
-                ctx.request_repaint();
-            }
-            if finished {
-                return;
-            }
-            std::thread::sleep(std::time::Duration::from_millis(250));
-        }
+        drop(t);
+        ctx.request_repaint();
     });
 }
+
+/// The preset a spec renders through: the shipped one, or one written
+/// beside the cache carrying the look at its amount plus the grain.
+fn spec_xmp(renderer: &Renderer, cache: &Path, spec: &LargeSpec) -> Result<PathBuf, String> {
+    if spec.shipped() {
+        return Ok(renderer.shipped_xmp(&spec.look));
+    }
+    let path = cache.join(format!("{}.xmp", spec.key));
+    let xmp = hb_film::preset::preset_with(
+        &spec.key,
+        &renderer.group,
+        Some((&spec.look, spec.amount)),
+        Some(&spec.grain),
+    );
+    std::fs::write(&path, xmp).map_err(|e| e.to_string())?;
+    Ok(path)
+}
+
+/// The long edge of the strip-sized copy each 560 px tile decodes to.
+/// The GPU has no mipmaps here, so minifying the full tile far below
+/// half size would shimmer; small frames draw this copy instead.
+pub const THUMB_EDGE: u32 = 272;
 
 /// A tile file for the worker to open off the UI thread.
 pub struct DecodeJob {
     /// The texture key the window files the image under: the look's name,
-    /// or `large/{look}` for the sharp pass.
+    /// or `large/{key}` for the sharp pass.
     pub key: String,
     pub path: PathBuf,
     /// Also reduce the tile to a print-value grid — the base tile wants
     /// one, so the stage's hover can read scene stops under the pointer.
     pub luma: bool,
+    /// Also decode a [`THUMB_EDGE`] copy for the strip's frames.
+    pub thumb: bool,
 }
 
 /// What the decode worker sends back.
@@ -341,6 +373,8 @@ pub enum DecodeOut {
         path: PathBuf,
         image: eframe::egui::ColorImage,
         luma: Option<LumaMap>,
+        /// The strip-sized copy, when the job asked for one.
+        thumb: Option<eframe::egui::ColorImage>,
     },
     /// The file would not decode; the window deletes it and decides
     /// whether to render it again.
@@ -361,7 +395,9 @@ impl LumaMap {
     const EDGE: u32 = 160;
 
     fn from_rgba(rgba: &image::RgbaImage) -> Self {
-        let step = (rgba.width().max(rgba.height())).div_ceil(Self::EDGE).max(1);
+        let step = (rgba.width().max(rgba.height()))
+            .div_ceil(Self::EDGE)
+            .max(1);
         let w = rgba.width().div_ceil(step) as usize;
         let h = rgba.height().div_ceil(step) as usize;
         let mut v = Vec::with_capacity(w * h);
@@ -418,18 +454,38 @@ pub fn spawn_decoder(
             let decoded = image::open(&job.path).ok().map(|img| {
                 let rgba = img.to_rgba8();
                 let luma = job.luma.then(|| LumaMap::from_rgba(&rgba));
+                let thumb = (job.thumb
+                    && rgba.width().max(rgba.height()) > THUMB_EDGE * 3 / 2)
+                    .then(|| {
+                        let (w, h) = (rgba.width().max(1), rgba.height().max(1));
+                        let scale = THUMB_EDGE as f32 / w.max(h) as f32;
+                        let tw = ((w as f32 * scale).round() as u32).max(1);
+                        let th = ((h as f32 * scale).round() as u32).max(1);
+                        let small = image::imageops::resize(
+                            &rgba,
+                            tw,
+                            th,
+                            image::imageops::FilterType::CatmullRom,
+                        );
+                        eframe::egui::ColorImage::from_rgba_unmultiplied(
+                            [tw as usize, th as usize],
+                            small.as_raw(),
+                        )
+                    });
                 let size = [rgba.width() as usize, rgba.height() as usize];
                 (
                     eframe::egui::ColorImage::from_rgba_unmultiplied(size, rgba.as_raw()),
                     luma,
+                    thumb,
                 )
             });
             let result = match decoded {
-                Some((image, luma)) => DecodeOut::Image {
+                Some((image, luma, thumb)) => DecodeOut::Image {
                     key: job.key,
                     path: job.path,
                     image,
                     luma,
+                    thumb,
                 },
                 None => DecodeOut::Failed {
                     key: job.key,

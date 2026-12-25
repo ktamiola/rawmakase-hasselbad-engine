@@ -23,6 +23,16 @@ impl From<crate::grain::GrainSettings> for GrainJson {
     }
 }
 
+impl From<&GrainJson> for crate::grain::GrainSettings {
+    fn from(g: &GrainJson) -> Self {
+        Self {
+            amount: g.amount,
+            size: g.size,
+            roughness: g.roughness,
+        }
+    }
+}
+
 /// One selectable look of a film: the base one, or a B&W filter variant.
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct LookEntry {
@@ -84,6 +94,13 @@ impl ManifestFilm {
 pub struct Manifest {
     pub group: String,
     pub unload_preset: String,
+    /// The strength presets' group ("look at 25/50/75%"); empty in
+    /// manifests baked before strengths shipped.
+    #[serde(default)]
+    pub strength_group: String,
+    /// The strengths shipped as presets, in percent, besides 100.
+    #[serde(default)]
+    pub strengths: Vec<u32>,
     /// The base rendering's tone response on the films' axis: the
     /// reference line the window draws under every film's curve.
     #[serde(default)]

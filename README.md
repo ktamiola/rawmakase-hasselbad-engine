@@ -64,35 +64,57 @@ modelled here from the manufacturers' datasheets: digitised characteristic
 curves printed onto a soft-clipped paper curve, with a channel mix from
 the published spectral sensitivities. Every cube first inverts the base
 profile's DNG default tone curve (via the exact inverse of the PV2012
-operator), simulates the film on the recovered scene, and renders the
-print back through that same curve — so film contrast is not stacked on
-the app's own, and loading a film never shifts the photo's exposure: mid
-grey stays where the base rendering puts it (gated within ±0.15 stop; a
-neutral film is exactly the identity look).
+operator) and simulates the film on the recovered scene. Color prints
+already carry a full display contrast, so they are shown as they are,
+relative to paper white, exposed so mid grey lands where the base
+rendering puts it; black and white prints are modelled scene-proportional
+and go back through the base curve. Loading a film keeps the photo's
+exposure: mid grey is gated within ±0.15 stop, and the color films' mean
+from 3 stops under mid grey to 2 over within ±0.6.
 
 [spektrafilm]: https://github.com/andreavolpato/spektrafilm
 
 The **Film Magazine** window (the extension's *Film Magazine* command, or
 `hb-engine-ext --film-window`) is laid out like a darkroom: your photo
-large on a neutral stage (sharpened to 2048 px on demand; a divider wipes
-to the rendering without film, holding Space shows it whole), a filmstrip
-of every film along the bottom in the style of a developed strip of 120,
-and an inspector with the film's character, datasheet facts and tone
-response — drawn in the film's own accent, morphing from film to film,
-and marking the tone under the pointer as scene stops. Left and Right
-change film, Enter (or the Load button, or a double-click on a frame)
-loads one onto the open photo as one undo step. The window talks to the
-app over the local control socket, so **Preferences > General >
-Scripting > Allow local scripts and applications** must be on, and the
-app must restart once after the films are installed (the window walks
-you through both). Loading a film is an ordinary preset: everything
-stays editable, the Profile `Amount` slider scales the look, and the
-**No Film** preset takes it off again (measured pixel-identical to the
-base rendering).
+large, with its current edit, on a neutral stage (sharpened to 2048 px on
+demand; a divider wipes to the rendering without film, holding Space
+shows it whole), a filmstrip of every film along the bottom in the style
+of a developed strip of 120 — each group on its own film base, edge
+lettering and all, resizable by its top edge — and an inspector opening
+on the film's box-end badge (the maker's actual mark — Kodak, Fujifilm,
+Ilford, public-domain vectors, still their trademarks; see
+[licenses/BRAND-ASSETS.md](licenses/BRAND-ASSETS.md)), its character,
+datasheet facts and tone response, drawn in the film's own accent,
+morphing from film to film, and marking the tone under the pointer as
+scene stops. `G` opens a contact sheet of every film at once, with
+browse filters (color negative, slide, B&W, favorites — `F` marks one).
+
+The film controls: **Rate at** is an EI dial in third stops (±2) that
+reads and sets the photo's own global Exposure through the app, guarded
+against stale edits and undoable like any edit; **Strength** loads the
+look at 25, 50, 75 or 100% (shipped as presets in their own group, "HB
+Film Strength"; previews blend live and the sharpened preview renders
+the exact amount, measured within 1/255 of the app's own render);
+**Filter** picks a B&W film's contrast filter as the glass itself;
+**Grain** switches Off / 6x6 / 35mm and now shows in the sharpened
+preview; and `C` pins the current film to the wipe's left side, so the
+divider compares film against film instead of against the bare
+rendering. Left and Right change film (following the browse filter),
+Enter (or the Load button, or a double-click on a frame) loads one onto
+the open photo. The window talks to the app over the local control
+socket, so **Preferences > General > Scripting > Allow local scripts
+and applications** must be on, and the app must restart once after the
+films are installed (the window walks you through both). Loading a film
+is an ordinary preset application: everything stays editable, the
+Profile `Amount` slider scales the look, and the **No Film** preset
+takes it off again (measured pixel-identical to the base rendering).
+Strip height, view, favorites and the control choices persist in the
+extension's data folder.
 
 ```sh
 ./tools/film-bake/setup.sh                   # once: pinned spektrafilm env
 ./target/release/hb film bake --out assets/film
+./target/release/hb film presets             # regenerate presets + manifest from baked cubes
 ./target/release/hb film check --out eval/out/film   # against the installed app
 ./target/release/hb film install             # presets + looks, then restart the app
 ./extension/package.sh                       # the .rmext with the assets inside
@@ -157,5 +179,9 @@ film cubes are derivatives of spektrafilm's CC BY-SA 4.0 profiles
 (GPL-3.0) only runs as a separate program at bake time. Hasselblad and
 HNCS are trademarks of their owners, and the film names (Portra, Tri-X,
 Velvia and the rest) of theirs; the looks are simulations named after what
-they simulate, and every surface that shows them says so. This project is
+they simulate, and every surface that shows them says so. The Film
+Magazine window bundles the makers' wordmarks (public-domain vector
+files; still trademarks) and the Barlow Semi Condensed type (SIL OFL) —
+sources and the nominative-use note in
+[licenses/BRAND-ASSETS.md](licenses/BRAND-ASSETS.md). This project is
 affiliated with none of Hasselblad, RAWmakase, Kodak, Fujifilm or Ilford.
